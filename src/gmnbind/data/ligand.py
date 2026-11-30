@@ -93,7 +93,8 @@ class Ligand:
 
     def _get_node_features(self):
         """Atom features, shape [N, 7] (column order must match LIGAND_NODE_SCHEMA):
-            atomic number  -> chemical element
+            atomic number  -> raw Z; mapped to a small element index when the
+                              graph is loaded (see schemas.ELEMENTS and ComplexDataset)
             degree         -> number of bonded heavy atoms
             total Hs       -> total number of hydrogens
             formal charge  -> formal charge of the atom

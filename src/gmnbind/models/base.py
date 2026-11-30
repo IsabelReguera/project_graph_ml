@@ -10,7 +10,8 @@ class BaseAffinityModel(pl.LightningModule):
                  num_layers=2, dropout_p=0.1, normalization=True,
                  lr=1e-3, max_lr=1e-3, min_lr=1e-6, l2_norm=0.0,
                  warmup_step_percentage=0.1, use_dynamic_schedule=False,
-                 embedding_type="tokenizer", cat_emb_dim=8):
+                 embedding_type="tokenizer", cat_emb_dim=8,
+                 distance_ranges=None, max_emb_dim=16, n_rbf=16):
 
         super().__init__()
         self.save_hyperparameters()
@@ -29,6 +30,9 @@ class BaseAffinityModel(pl.LightningModule):
             edge_protein_hidden_sizes=edge_embedding_dims,
             embedding_type=embedding_type,
             cat_emb_dim=cat_emb_dim,
+            distance_ranges=distance_ranges,
+            max_emb_dim=max_emb_dim,
+            n_rbf=n_rbf,
         )
         
     # the prediction head MLP is built by the subclass with _build_head(), used in both models  

@@ -1,0 +1,6 @@
+# Trained weights stay local (~800 KB each, 12 of them, and git would keep every
+# version forever). To rebuild the figures without them use cache/, which holds
+# the extracted embeddings; to get them back, re-run run_training.py.
+*.ckpt
+
+.ipynb_checkpoints/

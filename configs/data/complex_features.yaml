@@ -17,6 +17,12 @@ protein:
   edges:
     peptide_bonds: true         # covalent backbone edges
     distance_threshold: 6.5     # Å, Cα–Cα spatial contacts
+    # TODO: must be 1, not 0. With 0 the diagonal of the distance matrix passes and
+    # every residue gets a self-loop with distance 0 (~16% of the protein edges);
+    # with 1 only the diagonal is discarded, consecutive residues are kept.
+    # Left at 0 so the existing versions still match their config: the self-loops
+    # are dropped at load time (data/complex_dataset.drop_self_loops). Set it to 1
+    # and bump `version` the next time the complexes are regenerated.
     long_interaction_threshold: 0
   node_features:                # column order must match PROTEIN_NODE_SCHEMA
     - meiler                    # 7 values
@@ -29,7 +35,7 @@ ligand:
   add_hydrogens: false          # heavy-atom graph
   distance_cutoff: 3.5          # Å, virtual edges between non-bonded atoms
   node_features:                # column order must match LIGAND_NODE_SCHEMA
-    - atomic_number
+    - atomic_number             # raw Z on disk, mapped to an element index at load time (schemas.ELEMENTS)
     - degree
     - total_hs
     - formal_charge

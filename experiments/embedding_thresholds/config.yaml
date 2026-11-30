@@ -1,0 +1,49 @@
+# Shared configuration for the 12 runs of the embedding / threshold analysis.
+#
+# run_training.py patches exactly four keys per run:
+#     data.processed_dir      v2 or v3_smaller_thresholds
+#     model.model_type        gmn or baseline
+#     model.embedding_type    tokenizer, dense or encoder
+#     model.experiment_name   <model>_<version>_<encoder>
+#
+# Everything else is identical in all the runs: that is what makes them
+# comparable. Do not change a value here after some of the runs are done,
+# or delete runs.csv and redo the whole grid.
+
+data:
+  processed_dir: "data/processed/v2"      # patched per run
+  split: "data/index/splits/v2020_casf"   # 7885 train / 1391 val / 285 test (CASF-2016 core)
+  log_dir: "experiments/embedding_thresholds/logs"
+  seed: 47
+
+model:
+  experiment_name: "patched_per_run"
+  model_type: "gmn"                       # patched per run
+  embedding_type: "tokenizer"             # patched per run
+
+  # encoder hyperparameters: each one is read by a single embedding_type,
+  # the other two ignore it, so all three can be set at the same time.
+  token_dim: 16                           # "tokenizer": per-feature projection
+  cat_emb_dim: 8                          # "dense": size of every categorical embedding
+  max_emb_dim: 16                         # "encoder": cap on a categorical embedding
+  n_rbf: 16                               # "encoder": radial basis functions per distance
+
+  # propagation and head
+  num_layers: 1
+  node_embedding_dims: [64,32]
+  edge_embedding_dims: [64,32]
+  dropout_p: 0.2
+  normalization: true
+
+  # optimization
+  lr: 0.0006
+  max_lr: 0.001
+  min_lr: 1.0e-06
+  l2_norm: 0.01
+  use_dynamic_schedule: true
+  warmup_percentage: 0.075
+
+training:
+  batch_size: 64
+  epochs: 1000
+  patience: 30
