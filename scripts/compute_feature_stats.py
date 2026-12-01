@@ -42,7 +42,15 @@ TENSORS = ["protein_node", "protein_edge", "ligand_node", "ligand_edge"]
 #
 # A percentile-based range does NOT work here: the sentinel is more than 1% of the values, so
 # the 99th percentile is itself 999.99.
-CLIP_MAX = {("protein_node", 7): 100.0}
+#
+# protein_edge column 1 is the Ca-Ca distance. The config threshold for spatial edges is 8 A and
+# a real peptide bond is 3.8 A (measured: 99.9th percentile 3.93), yet the observed max is 43 A.
+# Measured on 800 train complexes: only 54 edges out of 4.49M exceed 8 A (0.001%), and 100% of
+# them are peptide-bond edges in 5 complexes -- they are chain breaks, where add_peptide_bonds
+# links two residues that are consecutive in sequence but far apart in space because the
+# residues between them were not modelled. Those 54 edges alone would squash every real distance
+# into the bottom 18% of [0,1] (6.5 A -> 0.15); with a 10 A ceiling, 6.5 A -> 0.65.
+CLIP_MAX = {("protein_node", 7): 100.0, ("protein_edge", 1): 10.0}
 
 
 def _accumulate(acc, key, t):
@@ -69,11 +77,14 @@ def main():
                         help="output path (default: <processed_dir>/feature_stats.json)")
     parser.add_argument("--bfactor-max", type=float, default=100.0,
                         help="physical ceiling for the b_factor column (default: 100)")
+    parser.add_argument("--protein-edge-max", type=float, default=10.0,
+                        help="physical ceiling for the Ca-Ca distance column (default: 10)")
     parser.add_argument("--no-clip", action="store_true",
                         help="use the raw absolute max, without any domain clipping")
     args = parser.parse_args()
 
-    clip = {} if args.no_clip else {("protein_node", 7): args.bfactor_max}
+    clip = {} if args.no_clip else {("protein_node", 7): args.bfactor_max,
+                                    ("protein_edge", 1): args.protein_edge_max}
 
     cfg = load_config(REPO_ROOT / args.config)
     processed_dir = REPO_ROOT / cfg["data"]["processed_dir"]
@@ -138,8 +149,9 @@ def main():
         for key, i, raw, cap in clip_report:
             print(f"  {key} col {i}: observed max {raw:.2f} -> capped at {cap:.2f}")
             lo = stats[key]["min"][i]
-            print(f"    a value of 26.6 now maps to {(26.6 - lo) / (cap - lo):.4f} "
-                  f"(it would have been {(26.6 - lo) / (raw - lo):.4f})")
+            ref = 26.6 if key == "protein_node" else 6.5      # a typical value of that feature
+            print(f"    a typical value of {ref} now maps to {(ref - lo) / (cap - lo):.4f} "
+                  f"(it would have been {(ref - lo) / (raw - lo):.4f})")
         print()
     print("Per-column ranges (only 'cont' columns get scaled to [0,1]):")
     for key in TENSORS:
