@@ -121,7 +121,10 @@ def feature_group_norms(encoder, schema, embedding_type, cat_emb_dim, normalized
         offset += size
     cont_norm = W[:, cont_cols].norm().item() if cont_cols else 0.0
     cat_norm = W[:, cat_cols].norm().item() if cat_cols else 0.0
-    return cont_norm, cat_norm
+    # The column counts are returned too: the normalized arm gives each categorical a single
+    # column instead of cat_emb_dim, so the raw norms are not comparable between arms without
+    # dividing by sqrt(n_cols) (per-column RMS).
+    return cont_norm, cat_norm, len(cont_cols), len(cat_cols)
 
 
 @torch.no_grad()
@@ -210,12 +213,12 @@ def run_single(model_type, embedding_type, seed, base_cfg, out_dir, tag, normali
     mad_p, mad_l   = mad(x_p, bp), mad(x_l, bl)
     dir_p, dir_l   = dirichlet(x_p, ep), dirichlet(x_l, el)
     rank_p, rank_l = effective_rank(x_p), effective_rank(x_l)
-    wc_p, wk_p = feature_group_norms(best_model.tokenizer.protein_node_enc,
-                                     DATASET_SCHEMAS["protein_node"], embedding_type,
-                                     cfg["model"]["cat_emb_dim"], normalized=normalize)
-    wc_l, wk_l = feature_group_norms(best_model.tokenizer.ligand_node_enc,
-                                     DATASET_SCHEMAS["ligand_node"], embedding_type,
-                                     cfg["model"]["cat_emb_dim"], normalized=normalize)
+    wc_p, wk_p, nc_p, nk_p = feature_group_norms(
+        best_model.tokenizer.protein_node_enc, DATASET_SCHEMAS["protein_node"],
+        embedding_type, cfg["model"]["cat_emb_dim"], normalized=normalize)
+    wc_l, wk_l, nc_l, nk_l = feature_group_norms(
+        best_model.tokenizer.ligand_node_enc, DATASET_SCHEMAS["ligand_node"],
+        embedding_type, cfg["model"]["cat_emb_dim"], normalized=normalize)
 
     row = {
         "dataset": tag,
@@ -229,6 +232,10 @@ def run_single(model_type, embedding_type, seed, base_cfg, out_dir, tag, normali
         "eff_rank_prot": rank_p, "eff_rank_lig": rank_l,
         "w_norm_cont_prot": wc_p, "w_norm_cat_prot": wk_p,
         "w_norm_cont_lig": wc_l, "w_norm_cat_lig": wk_l,
+        # column counts per group: needed to compare the norms across arms
+        # (per-column RMS = w_norm / sqrt(n_cols))
+        "n_cols_cont_prot": nc_p, "n_cols_cat_prot": nk_p,
+        "n_cols_cont_lig": nc_l, "n_cols_cat_lig": nk_l,
     }
     pd.DataFrame([row]).to_csv(log_dir / "run_row.csv", index=False)
     return row
