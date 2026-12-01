@@ -30,6 +30,20 @@ from gmnbind.training import load_config
 
 TENSORS = ["protein_node", "protein_edge", "ligand_node", "ligand_edge"]
 
+# Domain clipping of the statistics, as (tensor, column) -> physical ceiling.
+#
+# protein_node column 7 is the b_factor. About a third of the PDBbind structures write the
+# sentinel 999.99 ("not determined") into that column: measured on the 7884 train complexes,
+# 46903 residues out of 4.08M (1.15%), spread over 2651 complexes. Taking the absolute max as
+# the min-max upper bound would make the feature useless (a median b_factor of 26.6 maps to
+# 0.027, and 99% of residues end up squashed below 0.08). Capping the range at a physical
+# ceiling keeps the real 5-80 range spread across [0, 1]; the sentinel residues land on 1.0
+# on their own, because MinMaxFeatureNormalizer clamps whatever exceeds the declared range.
+#
+# A percentile-based range does NOT work here: the sentinel is more than 1% of the values, so
+# the 99th percentile is itself 999.99.
+CLIP_MAX = {("protein_node", 7): 100.0}
+
 
 def _accumulate(acc, key, t):
     """Running column-wise min/max over a [N, F] tensor."""
@@ -53,7 +67,13 @@ def main():
                         help="use only the first N train complexes (quick approximate run)")
     parser.add_argument("--out", default=None,
                         help="output path (default: <processed_dir>/feature_stats.json)")
+    parser.add_argument("--bfactor-max", type=float, default=100.0,
+                        help="physical ceiling for the b_factor column (default: 100)")
+    parser.add_argument("--no-clip", action="store_true",
+                        help="use the raw absolute max, without any domain clipping")
     args = parser.parse_args()
+
+    clip = {} if args.no_clip else {("protein_node", 7): args.bfactor_max}
 
     cfg = load_config(REPO_ROOT / args.config)
     processed_dir = REPO_ROOT / cfg["data"]["processed_dir"]
@@ -89,7 +109,9 @@ def main():
     stats = {"n_complexes": used,
              "processed_dir": str(processed_dir),
              "split": str(split_dir),
-             "limit": args.limit}
+             "limit": args.limit,
+             "clipped": {f"{k[0]}:{k[1]}": v for k, v in clip.items()}}
+    clip_report = []
     for key in TENSORS:
         if acc[key] is None:
             raise RuntimeError(f"No data accumulated for {key}")
@@ -97,14 +119,28 @@ def main():
         schema = DATASET_SCHEMAS[key]
         if mn.numel() != len(schema):
             raise RuntimeError(f"{key}: {mn.numel()} columns on disk but the schema declares {len(schema)}")
-        stats[key] = {"min": [round(v, 6) for v in mn.tolist()],
-                      "max": [round(v, 6) for v in mx.tolist()],
+        mn_list, mx_list = mn.tolist(), mx.tolist()
+        for i in range(len(schema)):
+            cap = clip.get((key, i))
+            if cap is not None and mx_list[i] > cap:
+                clip_report.append((key, i, mx_list[i], cap))
+                mx_list[i] = cap
+        stats[key] = {"min": [round(v, 6) for v in mn_list],
+                      "max": [round(v, 6) for v in mx_list],
                       "types": [f["type"] for f in schema]}
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(stats, indent=2), encoding="utf-8")
 
     print(f"\n{used} complexes -> {out_path}\n")
+    if clip_report:
+        print("Domain clipping applied to the upper bound:")
+        for key, i, raw, cap in clip_report:
+            print(f"  {key} col {i}: observed max {raw:.2f} -> capped at {cap:.2f}")
+            lo = stats[key]["min"][i]
+            print(f"    a value of 26.6 now maps to {(26.6 - lo) / (cap - lo):.4f} "
+                  f"(it would have been {(26.6 - lo) / (raw - lo):.4f})")
+        print()
     print("Per-column ranges (only 'cont' columns get scaled to [0,1]):")
     for key in TENSORS:
         print(f"\n{key}:")
