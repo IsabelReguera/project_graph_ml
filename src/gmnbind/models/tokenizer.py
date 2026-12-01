@@ -1,6 +1,7 @@
 import torch
 import torch.nn as nn
 from gmnbind.data.schemas import DATASET_SCHEMAS
+from gmnbind.models.normalization import MinMaxFeatureNormalizer, as_continuous_schema
 
 PROTEIN_NODE_SCHEMA = DATASET_SCHEMAS['protein_node']
 LIGAND_NODE_SCHEMA = DATASET_SCHEMAS['ligand_node']
@@ -155,7 +156,8 @@ class DualGraphTokenizer(nn.Module):
 
     def __init__(self, token_dim,
                  node_hidden_sizes, edge_protein_hidden_sizes, edge_ligand_hidden_sizes,
-                 embedding_type="tokenizer", cat_emb_dim=8):
+                 embedding_type="tokenizer", cat_emb_dim=8,
+                 normalize_features=False, feature_stats=None):
         """
         Args:
           token_dim: individual projection dimension for each feature.
@@ -166,6 +168,14 @@ class DualGraphTokenizer(nn.Module):
           embedding_type: feature encoder to use, "tokenizer" (FeatureTokenizer)
             or "dense" (DenseFeatureEmbedding). The two are interchangeable.
           cat_emb_dim: categorical embedding size, used only when embedding_type="dense".
+          normalize_features: if True, min-max scale EVERY raw feature to [0, 1] before the
+            encoder (continuous via train min/max, categorical via index/(num_categories-1)).
+            Since the categorical columns then stop being integer indices, the encoders are
+            built from a schema with no categorical entries: no Embedding is used and every
+            feature goes into the first Linear as a scalar.
+          feature_stats: dict loaded from <processed_dir>/feature_stats.json with the per-column
+            train-set min/max. If None, continuous columns pass through until a checkpoint
+            restores the buffers.
         """
         super().__init__()
 
@@ -183,10 +193,35 @@ class DualGraphTokenizer(nn.Module):
         else:
             raise ValueError(f"Unknown embedding_type: {embedding_type}")
 
-        self.protein_node_enc = make_enc(PROTEIN_NODE_SCHEMA, node_hidden_sizes)
-        self.protein_edge_enc = make_enc(PROTEIN_EDGE_SCHEMA, edge_protein_hidden_sizes)
-        self.ligand_node_enc  = make_enc(LIGAND_NODE_SCHEMA,  node_hidden_sizes)
-        self.ligand_edge_enc  = make_enc(LIGAND_EDGE_SCHEMA,  edge_ligand_hidden_sizes)
+        # With normalization on, every feature arrives as a scalar in [0, 1], so the encoders
+        # are built from a schema with no categorical entries (no Embedding lookup possible).
+        def enc_schema(schema):
+            return as_continuous_schema(schema) if normalize_features else schema
+
+        self.protein_node_enc = make_enc(enc_schema(PROTEIN_NODE_SCHEMA), node_hidden_sizes)
+        self.protein_edge_enc = make_enc(enc_schema(PROTEIN_EDGE_SCHEMA), edge_protein_hidden_sizes)
+        self.ligand_node_enc  = make_enc(enc_schema(LIGAND_NODE_SCHEMA),  node_hidden_sizes)
+        self.ligand_edge_enc  = make_enc(enc_schema(LIGAND_EDGE_SCHEMA),  edge_ligand_hidden_sizes)
+
+        # Min-max scaling of the raw features (all columns -> [0, 1]), before the encoders.
+        # Built from the ORIGINAL schema, which is what carries num_categories.
+        # Statistics live in buffers, so they travel with the checkpoint.
+        self.normalize_features = normalize_features
+        if normalize_features:
+            def make_norm(key, schema):
+                s = (feature_stats or {}).get(key)
+                return MinMaxFeatureNormalizer(schema,
+                                               col_min=s["min"] if s else None,
+                                               col_max=s["max"] if s else None)
+            self.protein_node_norm = make_norm("protein_node", PROTEIN_NODE_SCHEMA)
+            self.protein_edge_norm = make_norm("protein_edge", PROTEIN_EDGE_SCHEMA)
+            self.ligand_node_norm  = make_norm("ligand_node",  LIGAND_NODE_SCHEMA)
+            self.ligand_edge_norm  = make_norm("ligand_edge",  LIGAND_EDGE_SCHEMA)
+        else:
+            self.protein_node_norm = None
+            self.protein_edge_norm = None
+            self.ligand_node_norm = None
+            self.ligand_edge_norm = None
 
     def forward(self, prot_batch_in, lig_batch_in):
         """
@@ -198,9 +233,15 @@ class DualGraphTokenizer(nn.Module):
         prot_batch = prot_batch_in.clone()
         lig_batch  = lig_batch_in.clone()
 
-        prot_batch.x         = self.norm_prot_nodes(self.protein_node_enc(prot_batch.x))
-        prot_batch.edge_attr = self.norm_prot_edges(self.protein_edge_enc(prot_batch.edge_attr))
-        lig_batch.x          = self.norm_lig_nodes(self.ligand_node_enc(lig_batch.x))
-        lig_batch.edge_attr  = self.norm_lig_edges(self.ligand_edge_enc(lig_batch.edge_attr))
+        # raw features -> optional min-max scaling -> encoder -> LayerNorm
+        prot_x = prot_batch.x if self.protein_node_norm is None else self.protein_node_norm(prot_batch.x)
+        prot_e = prot_batch.edge_attr if self.protein_edge_norm is None else self.protein_edge_norm(prot_batch.edge_attr)
+        lig_x  = lig_batch.x if self.ligand_node_norm is None else self.ligand_node_norm(lig_batch.x)
+        lig_e  = lig_batch.edge_attr if self.ligand_edge_norm is None else self.ligand_edge_norm(lig_batch.edge_attr)
+
+        prot_batch.x         = self.norm_prot_nodes(self.protein_node_enc(prot_x))
+        prot_batch.edge_attr = self.norm_prot_edges(self.protein_edge_enc(prot_e))
+        lig_batch.x          = self.norm_lig_nodes(self.ligand_node_enc(lig_x))
+        lig_batch.edge_attr  = self.norm_lig_edges(self.ligand_edge_enc(lig_e))
 
         return prot_batch, lig_batch

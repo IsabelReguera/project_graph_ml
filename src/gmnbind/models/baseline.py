@@ -16,13 +16,15 @@ class BaselineGNN(BaseAffinityModel):
                      num_layers=2, dropout_p=0.1, normalization=True,
                      lr=1e-3, max_lr=1e-3, min_lr=1e-6, l2_norm=0.0,
                      warmup_step_percentage=0.1, use_dynamic_schedule=False,
-                     embedding_type="tokenizer", cat_emb_dim=8):
+                     embedding_type="tokenizer", cat_emb_dim=8,
+                     normalize_features=False, feature_stats=None):
 
         super().__init__(token_dim, node_embedding_dims, edge_embedding_dims,
                  num_layers, dropout_p, normalization,
                  lr, max_lr, min_lr, l2_norm,
                  warmup_step_percentage, use_dynamic_schedule,
-                 embedding_type, cat_emb_dim)
+                 embedding_type, cat_emb_dim,
+                 normalize_features, feature_stats)
         
         #GNN layers for protein and ligand
         self.prot_gnn_layers = nn.ModuleList([

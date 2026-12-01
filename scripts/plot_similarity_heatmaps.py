@@ -1,11 +1,11 @@
 """
-Cosine-similarity heatmaps of post-GNN node embeddings, for the v2 dataset.
+Cosine-similarity heatmaps of post-GNN node embeddings.
 
 Refactored-pipeline version of the original plot_similarity_heatmaps.py
 (layer_dense_experiment branch), pointed at the v2 runs and graphs.
 
 For each of 4 model/embedding configurations ({baseline, gmn} x {tokenizer, dense}),
-loads the seed checkpoint(s) in experiment_embedding_dense/runs/v2/, runs inference on
+loads the seed checkpoint(s) in experiment_embedding_dense/runs/<tag>/, runs inference on
 3 protein-ligand complexes from data/processed/v2/, extracts the node embeddings AFTER
 the last message-passing layer, and plots the cosine-similarity matrix
 S = X_norm @ X_norm.T (averaged over the available seeds).
@@ -13,23 +13,25 @@ S = X_norm @ X_norm.T (averaged over the available seeds).
 Interpretation: more uniform/red heatmap = nodes collapsed together (stronger
 oversmoothing); more contrasted heatmap = nodes more differentiated.
 
-Outputs:
-  experiment_embedding_dense/figures/similarity_proteins_v2.png
-  experiment_embedding_dense/figures/similarity_ligands_v2.png
+Feature normalization, when enabled, lives INSIDE the model (buffers in the checkpoint),
+so loading a checkpoint from a --normalize run applies the same scaling automatically:
+the raw .pt graphs can be fed in unchanged.
 
 Usage (on the VM, from the repo root):
-    python scripts/plot_similarity_heatmaps.py
+    python scripts/plot_similarity_heatmaps.py                  # runs/v2   -> similarity_*_v2.png
+    python scripts/plot_similarity_heatmaps.py --tag v2_norm    # runs/v2_norm -> similarity_*_v2_norm.png
 
-To compare directly with the v1 figure, set PDB_CODES below to the same 3 codes
-shown on the left of the v1 image (experiment_embedding_dense/figures/similarity_proteins.png),
-as long as they also exist in data/processed/v2/.
+To compare two arms (or against v1), keep PDB_CODES fixed across runs of this script.
 """
+import argparse
 import glob
 import sys
 from pathlib import Path
 
 import numpy as np
 import torch
+import matplotlib
+matplotlib.use("Agg")          # headless: no display needed on the VM
 import matplotlib.pyplot as plt
 from torch_geometric.data import Batch
 
@@ -39,11 +41,9 @@ sys.path.insert(0, str(REPO_ROOT / "src"))   # make gmnbind importable without `
 from gmnbind.models.baseline import BaselineGNN
 from gmnbind.models.gmn import GraphMatchingNetwork
 
-DATASET_TAG = "v2"
-RUNS_DIR  = REPO_ROOT / "experiment_embedding_dense" / "runs" / DATASET_TAG
-FIG_DIR   = REPO_ROOT / "experiment_embedding_dense" / "figures"
-PROCESSED = REPO_ROOT / "data" / "processed" / DATASET_TAG
-FIG_DIR.mkdir(parents=True, exist_ok=True)
+DATA_VERSION = "v2"           # which processed graphs to plot (independent of the runs tag)
+PROCESSED = REPO_ROOT / "data" / "processed" / DATA_VERSION
+FIG_DIR = REPO_ROOT / "experiment_embedding_dense" / "figures"
 
 SEEDS = [42]   # v2 was trained on a single seed; averaging collapses to that seed
 CONFIGS = [
@@ -54,9 +54,8 @@ CONFIGS = [
 ]
 
 # PDB codes to plot. None -> picked automatically (3 complexes spread across the
-# sorted list). Set to a list of 3 codes to force a choice, e.g.
-# PDB_CODES = ["1a1e", "1b40", "2zff"]   (use the same 3 as the v1 figure to compare)
-PDB_CODES = None
+# sorted list). Keep this FIXED across runs to compare arms/datasets fairly.
+PDB_CODES = ["184l", "1mwt", "2e7l"]
 
 MODEL_CLS = {"baseline": BaselineGNN, "gmn": GraphMatchingNetwork}
 
@@ -115,9 +114,9 @@ def cosine_sim_matrix(X):
     return (Xn @ Xn.T).numpy()
 
 
-def load_ckpt(model_type, embedding_type, seed):
+def load_ckpt(runs_dir, model_type, embedding_type, seed):
     """Load the best checkpoint for a (model, embedding, seed) run, or None if missing."""
-    ckpt_path = RUNS_DIR / f"{model_type}_{embedding_type}_seed{seed}" / "version_0" / "best.ckpt"
+    ckpt_path = runs_dir / f"{model_type}_{embedding_type}_seed{seed}" / "version_0" / "best.ckpt"
     if not ckpt_path.exists():
         return None
     return MODEL_CLS[model_type].load_from_checkpoint(str(ckpt_path), map_location="cpu")
@@ -125,8 +124,17 @@ def load_ckpt(model_type, embedding_type, seed):
 
 # -------------------- Main --------------------
 def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--tag", default="v2",
+                        help="runs folder experiment_embedding_dense/runs/<tag> (default: v2)")
+    args = parser.parse_args()
+
+    runs_dir = REPO_ROOT / "experiment_embedding_dense" / "runs" / args.tag
+    FIG_DIR.mkdir(parents=True, exist_ok=True)
+    print(f"runs: {runs_dir}")
+
     pdb_codes = PDB_CODES or pick_pdb_codes(3)
-    # keep only codes whose protein AND ligand .pt both exist in v2 (skip the rest)
+    # keep only codes whose protein AND ligand .pt both exist (skip the rest)
     existing = [c for c in pdb_codes
                 if (PROCESSED / f"protein_{c}.pt").exists() and (PROCESSED / f"ligand_{c}.pt").exists()]
     missing = [c for c in pdb_codes if c not in existing]
@@ -144,7 +152,7 @@ def main():
         print(f"\n=== {model_type} / {embedding_type} ===")
         models = []
         for s in SEEDS:
-            m = load_ckpt(model_type, embedding_type, s)
+            m = load_ckpt(runs_dir, model_type, embedding_type, s)
             if m is None:
                 print(f"  [skip] no checkpoint for seed {s}")
                 continue
@@ -191,14 +199,14 @@ def main():
                     ax.set_ylabel(f"{pdb}\nN={S.shape[0]}", fontsize=9)
                 ax.set_xticks([]); ax.set_yticks([])
         fig.suptitle(
-            f"Cosine similarity of post-GNN node embeddings ({kind}, {DATASET_TAG}), {seed_tag}",
+            f"Cosine similarity of post-GNN node embeddings ({kind}, {args.tag}), {seed_tag}",
             fontsize=12,
         )
         if im is not None:
             cbar_ax = fig.add_axes([0.92, 0.15, 0.015, 0.7])
             fig.colorbar(im, cax=cbar_ax, label="cosine similarity")
         plt.subplots_adjust(left=0.07, right=0.90, top=0.92, bottom=0.05, wspace=0.1, hspace=0.15)
-        out_path = FIG_DIR / f"similarity_{kind}_{DATASET_TAG}.png"
+        out_path = FIG_DIR / f"similarity_{kind}_{args.tag}.png"
         fig.savefig(out_path, dpi=150, bbox_inches="tight")
         print(f"saved -> {out_path}")
         plt.close(fig)
