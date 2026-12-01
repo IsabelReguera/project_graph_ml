@@ -11,7 +11,7 @@ model:
   model_type: "gmn"  # Options: "baseline", "gmn"
   embedding_type: "tokenizer"  # Options: "tokenizer", "dense"
   cat_emb_dim: 8  # categorical embedding size, used only when embedding_type: "dense"
-  normalize_features: false  # min-max scale the CONTINUOUS raw features to [0,1] before the encoder
+  normalize_mode: "none"  # "none" | "all" (also categorical, as ordinals) | "continuous" (hybrid)
   feature_stats: "data/processed/v2/feature_stats.json"  # written by scripts/compute_feature_stats.py
   dropout_p: 0.12 #alzare
   edge_embedding_dims:

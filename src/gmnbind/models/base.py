@@ -11,7 +11,7 @@ class BaseAffinityModel(pl.LightningModule):
                  lr=1e-3, max_lr=1e-3, min_lr=1e-6, l2_norm=0.0,
                  warmup_step_percentage=0.1, use_dynamic_schedule=False,
                  embedding_type="tokenizer", cat_emb_dim=8,
-                 normalize_features=False, feature_stats=None):
+                 normalize_mode="none", feature_stats=None):
 
         super().__init__()
         self.save_hyperparameters()
@@ -30,7 +30,7 @@ class BaseAffinityModel(pl.LightningModule):
             edge_protein_hidden_sizes=edge_embedding_dims,
             embedding_type=embedding_type,
             cat_emb_dim=cat_emb_dim,
-            normalize_features=normalize_features,
+            normalize_mode=normalize_mode,
             feature_stats=feature_stats,
         )
         

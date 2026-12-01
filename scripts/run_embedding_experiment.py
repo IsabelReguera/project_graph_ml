@@ -14,14 +14,18 @@ Note on seeds: with the deterministic split the train/val/test sets are FIXED; a
 only changes weight initialization and training stochasticity (not the split, unlike the
 old v1 experiment where the seed also reshuffled train/val).
 
-Two arms, written to separate folders so they can be compared:
-    python scripts/run_embedding_experiment.py                          # raw features  -> runs/v2
-    python scripts/run_embedding_experiment.py --normalize --tag v2_norm  # min-max [0,1] -> runs/v2_norm
+Three normalization arms, written to separate folders so they can be compared:
+    python scripts/run_embedding_experiment.py                                    # -> runs/v2
+    python scripts/run_embedding_experiment.py --mode all        --tag v2_norm     # -> runs/v2_norm
+    python scripts/run_embedding_experiment.py --mode continuous --tag v2_hybrid   # -> runs/v2_hybrid
 
-With --normalize, EVERY feature is min-max scaled to [0, 1] inside the model (continuous
-via the train min/max, categorical via index/(num_categories-1)). Because the categorical
-columns stop being integer indices, no Embedding is used in that arm and every feature
-enters the first Linear as a scalar (see gmnbind.models.normalization).
+  --mode none        features as stored on disk; categorical columns are Embedding indices.
+  --mode all         every feature min-max scaled to [0, 1]; the categorical columns become
+                     ordinal scalars, so no Embedding is used in that arm.
+  --mode continuous  hybrid: only the continuous features are scaled; the categorical ones
+                     keep their Embedding. This is the control that separates the effect of
+                     the rescaling from the effect of dropping the embeddings.
+
 Run scripts/compute_feature_stats.py first to produce the train-set statistics.
 
 Output (self-contained) in experiment_embedding_dense/runs/<tag>/:
@@ -97,14 +101,14 @@ def effective_rank(x):
     return (s.sum() ** 2 / (s ** 2).sum()).item()
 
 
-def feature_group_norms(encoder, schema, embedding_type, cat_emb_dim, normalized=False):
+def feature_group_norms(encoder, schema, embedding_type, cat_emb_dim, cat_as_scalar=False):
     """
     Norm of first-Linear weights, grouped by (continuous, categorical) input columns.
 
-    The grouping always uses the ORIGINAL schema types, so the two arms stay comparable.
-    Only the per-feature block width changes: with normalization on, the categorical
-    features are scaled ordinal scalars, so for the dense encoder each one occupies a
-    single column instead of cat_emb_dim.
+    The grouping always uses the ORIGINAL schema types, so the arms stay comparable.
+    Only the per-feature block width changes: in mode "all" the categorical features are
+    ordinal scalars, so for the dense encoder each one occupies a single column instead of
+    cat_emb_dim (`cat_as_scalar=True`).
     """
     W = encoder.mlp[0].weight.detach()
     offset = 0
@@ -113,8 +117,8 @@ def feature_group_norms(encoder, schema, embedding_type, cat_emb_dim, normalized
         if embedding_type == "tokenizer":
             proj = encoder.projectors[i]
             size = proj.out_features if isinstance(proj, torch.nn.Linear) else proj.embedding_dim
-        elif normalized:
-            size = 1                                    # scaled ordinal scalar, no embedding
+        elif cat_as_scalar:
+            size = 1                                    # ordinal scalar, no embedding
         else:
             size = cat_emb_dim if feat["type"] == "categorical" else 1
         (cat_cols if feat["type"] == "categorical" else cont_cols).extend(range(offset, offset + size))
@@ -162,18 +166,18 @@ def extract_last_node_embeddings(model, batch, model_type):
 
 
 # --- single run ------------------------------------------------------------
-def run_single(model_type, embedding_type, seed, base_cfg, out_dir, tag, normalize):
+def run_single(model_type, embedding_type, seed, base_cfg, out_dir, tag, normalize_mode):
     name = f"{model_type}_{embedding_type}_seed{seed}"
-    print(f"\n===== [{tag}] {name} (normalize={normalize}) =====", flush=True)
+    print(f"\n===== [{tag}] {name} (normalize_mode={normalize_mode}) =====", flush=True)
 
     cfg = copy.deepcopy(base_cfg)
-    cfg["model"]["model_type"]         = model_type
-    cfg["model"]["embedding_type"]     = embedding_type
-    cfg["model"]["experiment_name"]    = name
-    cfg["model"]["normalize_features"] = normalize
-    cfg["data"]["seed"]                = seed
-    cfg["training"]["epochs"]          = EPOCHS
-    cfg["training"]["patience"]        = PATIENCE
+    cfg["model"]["model_type"]      = model_type
+    cfg["model"]["embedding_type"]  = embedding_type
+    cfg["model"]["experiment_name"] = name
+    cfg["model"]["normalize_mode"]  = normalize_mode
+    cfg["data"]["seed"]             = seed
+    cfg["training"]["epochs"]       = EPOCHS
+    cfg["training"]["patience"]     = PATIENCE
 
     # Train on the deterministic split through the refactored pipeline.
     # train() resolves relative paths in cfg against the repo root.
@@ -213,16 +217,17 @@ def run_single(model_type, embedding_type, seed, base_cfg, out_dir, tag, normali
     mad_p, mad_l   = mad(x_p, bp), mad(x_l, bl)
     dir_p, dir_l   = dirichlet(x_p, ep), dirichlet(x_l, el)
     rank_p, rank_l = effective_rank(x_p), effective_rank(x_l)
+    cat_as_scalar = normalize_mode == "all"
     wc_p, wk_p, nc_p, nk_p = feature_group_norms(
         best_model.tokenizer.protein_node_enc, DATASET_SCHEMAS["protein_node"],
-        embedding_type, cfg["model"]["cat_emb_dim"], normalized=normalize)
+        embedding_type, cfg["model"]["cat_emb_dim"], cat_as_scalar=cat_as_scalar)
     wc_l, wk_l, nc_l, nk_l = feature_group_norms(
         best_model.tokenizer.ligand_node_enc, DATASET_SCHEMAS["ligand_node"],
-        embedding_type, cfg["model"]["cat_emb_dim"], normalized=normalize)
+        embedding_type, cfg["model"]["cat_emb_dim"], cat_as_scalar=cat_as_scalar)
 
     row = {
         "dataset": tag,
-        "normalized": bool(normalize),
+        "normalize_mode": normalize_mode,
         "model": model_type, "embedding": embedding_type, "seed": seed,
         "params": n_params,
         "best_val_loss": best_val_loss, "best_val_mae": best_val_mae, "best_val_r": best_val_r,
@@ -246,15 +251,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--tag", default="v2",
                         help="output folder experiment_embedding_dense/runs/<tag> (default: v2)")
-    parser.add_argument("--normalize", action="store_true",
-                        help="min-max scale the continuous features to [0,1] before the encoder")
+    parser.add_argument("--mode", default="none", choices=["none", "all", "continuous"],
+                        help="feature normalization: none | all (also categorical, as ordinals) "
+                             "| continuous (hybrid, categorical keep their embedding)")
     args = parser.parse_args()
 
     out_dir = REPO_ROOT / "experiment_embedding_dense" / "runs" / args.tag
     out_dir.mkdir(parents=True, exist_ok=True)
     detail_path = out_dir / "runs_detail.csv"
     summary_path = out_dir / "runs_summary.csv"
-    print(f"tag={args.tag}  normalize={args.normalize}  ->  {out_dir}", flush=True)
+    print(f"tag={args.tag}  normalize_mode={args.mode}  ->  {out_dir}", flush=True)
 
     base_cfg = load_config(BASE_CONFIG)
     base_cfg.setdefault("model", {})
@@ -277,7 +283,7 @@ def main():
                     continue
                 try:
                     rows.append(run_single(model_type, embedding_type, seed, base_cfg,
-                                           out_dir, args.tag, args.normalize))
+                                           out_dir, args.tag, args.mode))
                     pd.DataFrame(rows).to_csv(detail_path, index=False)   # write after every run
                 except Exception as e:
                     print(f"[FAIL] {model_type}/{embedding_type}/seed{seed}: {e}", flush=True)
@@ -290,7 +296,7 @@ def main():
     detail.to_csv(detail_path, index=False)
 
     # summary: mean +/- std grouped by (model, embedding)
-    skip = ("dataset", "normalized", "model", "embedding", "seed")
+    skip = ("dataset", "normalize_mode", "model", "embedding", "seed")
     numeric = [c for c in detail.columns if c not in skip]
     grp = detail.groupby(["model", "embedding"])[numeric]
     summary = pd.concat([grp.mean().add_suffix("_mean"), grp.std().add_suffix("_std")], axis=1)

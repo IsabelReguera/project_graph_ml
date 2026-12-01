@@ -53,9 +53,10 @@ def load_config(config):
 
 def model_kwargs(model_cfg):
     """Model constructor arguments from the `model` block of an experiment config."""
-    normalize = model_cfg.get("normalize_features", False)
+    normalize_mode = model_cfg.get("normalize_mode", "none")
     stats_path = model_cfg.get("feature_stats")
-    feature_stats = load_feature_stats(_resolve(stats_path)) if normalize and stats_path else None
+    feature_stats = (load_feature_stats(_resolve(stats_path))
+                     if normalize_mode != "none" and stats_path else None)
     return dict(
         token_dim=model_cfg["token_dim"],
         node_embedding_dims=model_cfg["node_embedding_dims"],
@@ -71,7 +72,7 @@ def model_kwargs(model_cfg):
         use_dynamic_schedule=model_cfg["use_dynamic_schedule"],
         embedding_type=model_cfg.get("embedding_type", "tokenizer"),
         cat_emb_dim=model_cfg.get("cat_emb_dim", 8),
-        normalize_features=normalize,
+        normalize_mode=normalize_mode,
         feature_stats=feature_stats,
     )
 

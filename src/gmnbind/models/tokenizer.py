@@ -1,7 +1,8 @@
 import torch
 import torch.nn as nn
 from gmnbind.data.schemas import DATASET_SCHEMAS
-from gmnbind.models.normalization import MinMaxFeatureNormalizer, as_continuous_schema
+from gmnbind.models.normalization import (MinMaxFeatureNormalizer, as_continuous_schema,
+                                          NORMALIZE_MODES)
 
 PROTEIN_NODE_SCHEMA = DATASET_SCHEMAS['protein_node']
 LIGAND_NODE_SCHEMA = DATASET_SCHEMAS['ligand_node']
@@ -157,7 +158,7 @@ class DualGraphTokenizer(nn.Module):
     def __init__(self, token_dim,
                  node_hidden_sizes, edge_protein_hidden_sizes, edge_ligand_hidden_sizes,
                  embedding_type="tokenizer", cat_emb_dim=8,
-                 normalize_features=False, feature_stats=None):
+                 normalize_mode="none", feature_stats=None):
         """
         Args:
           token_dim: individual projection dimension for each feature.
@@ -168,11 +169,10 @@ class DualGraphTokenizer(nn.Module):
           embedding_type: feature encoder to use, "tokenizer" (FeatureTokenizer)
             or "dense" (DenseFeatureEmbedding). The two are interchangeable.
           cat_emb_dim: categorical embedding size, used only when embedding_type="dense".
-          normalize_features: if True, min-max scale EVERY raw feature to [0, 1] before the
-            encoder (continuous via train min/max, categorical via index/(num_categories-1)).
-            Since the categorical columns then stop being integer indices, the encoders are
-            built from a schema with no categorical entries: no Embedding is used and every
-            feature goes into the first Linear as a scalar.
+          normalize_mode: "none" (no scaling), "all" (every feature min-max scaled to [0, 1];
+            the categorical columns become ordinal scalars, so the encoders are built from an
+            all-continuous schema and no Embedding is used) or "continuous" (hybrid: only the
+            continuous features are scaled, the categorical ones keep their Embedding).
           feature_stats: dict loaded from <processed_dir>/feature_stats.json with the per-column
             train-set min/max. If None, continuous columns pass through until a checkpoint
             restores the buffers.
@@ -193,35 +193,40 @@ class DualGraphTokenizer(nn.Module):
         else:
             raise ValueError(f"Unknown embedding_type: {embedding_type}")
 
-        # With normalization on, every feature arrives as a scalar in [0, 1], so the encoders
-        # are built from a schema with no categorical entries (no Embedding lookup possible).
+        if normalize_mode not in NORMALIZE_MODES:
+            raise ValueError(f"Unknown normalize_mode: {normalize_mode}. Available: {NORMALIZE_MODES}")
+        self.normalize_mode = normalize_mode
+        scale_cat = normalize_mode == "all"
+
+        # In mode "all" every feature becomes a scalar in [0, 1], so the encoders are built
+        # from a schema with no categorical entries (no Embedding lookup is possible).
         def enc_schema(schema):
-            return as_continuous_schema(schema) if normalize_features else schema
+            return as_continuous_schema(schema) if scale_cat else schema
 
         self.protein_node_enc = make_enc(enc_schema(PROTEIN_NODE_SCHEMA), node_hidden_sizes)
         self.protein_edge_enc = make_enc(enc_schema(PROTEIN_EDGE_SCHEMA), edge_protein_hidden_sizes)
         self.ligand_node_enc  = make_enc(enc_schema(LIGAND_NODE_SCHEMA),  node_hidden_sizes)
         self.ligand_edge_enc  = make_enc(enc_schema(LIGAND_EDGE_SCHEMA),  edge_ligand_hidden_sizes)
 
-        # Min-max scaling of the raw features (all columns -> [0, 1]), before the encoders.
-        # Built from the ORIGINAL schema, which is what carries num_categories.
-        # Statistics live in buffers, so they travel with the checkpoint.
-        self.normalize_features = normalize_features
-        if normalize_features:
-            def make_norm(key, schema):
-                s = (feature_stats or {}).get(key)
-                return MinMaxFeatureNormalizer(schema,
-                                               col_min=s["min"] if s else None,
-                                               col_max=s["max"] if s else None)
-            self.protein_node_norm = make_norm("protein_node", PROTEIN_NODE_SCHEMA)
-            self.protein_edge_norm = make_norm("protein_edge", PROTEIN_EDGE_SCHEMA)
-            self.ligand_node_norm  = make_norm("ligand_node",  LIGAND_NODE_SCHEMA)
-            self.ligand_edge_norm  = make_norm("ligand_edge",  LIGAND_EDGE_SCHEMA)
-        else:
+        # Min-max scaling of the raw features, before the encoders. Built from the ORIGINAL
+        # schema, which is what carries num_categories. Statistics live in buffers, so they
+        # travel with the checkpoint.
+        if normalize_mode == "none":
             self.protein_node_norm = None
             self.protein_edge_norm = None
             self.ligand_node_norm = None
             self.ligand_edge_norm = None
+        else:
+            def make_norm(key, schema):
+                s = (feature_stats or {}).get(key)
+                return MinMaxFeatureNormalizer(schema,
+                                               col_min=s["min"] if s else None,
+                                               col_max=s["max"] if s else None,
+                                               scale_categorical=scale_cat)
+            self.protein_node_norm = make_norm("protein_node", PROTEIN_NODE_SCHEMA)
+            self.protein_edge_norm = make_norm("protein_edge", PROTEIN_EDGE_SCHEMA)
+            self.ligand_node_norm  = make_norm("ligand_node",  LIGAND_NODE_SCHEMA)
+            self.ligand_edge_norm  = make_norm("ligand_edge",  LIGAND_EDGE_SCHEMA)
 
     def forward(self, prot_batch_in, lig_batch_in):
         """
