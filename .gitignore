@@ -25,6 +25,7 @@ lightning_logs/
 experiment_logs/
 checkpoints/
 *.ckpt
+!experiments/embedding_thresholds/**/*.ckpt
 outputs/
 wandb/
 optuna*.db
