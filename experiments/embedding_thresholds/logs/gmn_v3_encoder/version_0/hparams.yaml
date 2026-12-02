@@ -1,0 +1,27 @@
+cat_emb_dim: 8
+distance_ranges:
+  ligand_edge:
+  - 1.0
+  - 3.5
+  protein_edge:
+  - 3.5
+  - 6.5
+dropout_p: 0.2
+edge_embedding_dims:
+- 64
+- 32
+embedding_type: encoder
+l2_norm: 0.01
+lr: 0.0006
+max_emb_dim: 16
+max_lr: 0.001
+min_lr: 1.0e-06
+n_rbf: 16
+node_embedding_dims:
+- 64
+- 32
+normalization: true
+num_layers: 1
+token_dim: 16
+use_dynamic_schedule: true
+warmup_step_percentage: 0.075
