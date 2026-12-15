@@ -30,7 +30,7 @@ class FeatureTokenizer(nn.Module):
         """
         super().__init__()
         self.schema = schema
-        n=len(schema)
+        n = len(schema)
 
         projectors = []
         for feat in schema:
@@ -39,7 +39,7 @@ class FeatureTokenizer(nn.Module):
             elif feat['type'] == 'categorical':
                 projectors.append(nn.Embedding(feat['num_categories'], token_dim))
             else:
-                raise ValueError(f"Tipo di feature sconosciuto: {feat['type']}")
+                raise ValueError(f"Unknown feature type: {feat['type']}")
         self.projectors = nn.ModuleList(projectors)
 
         if mlp_hidden_layers is not None:
@@ -146,6 +146,154 @@ class DenseFeatureEmbedding(nn.Module):
         return self.mlp(concat)
 
 
+class RBFExpansion(nn.Module):
+    """
+    Gaussian radial basis expansion: one distance becomes n_rbf local activations.
+
+    A distance in angstrom is a magnitude, not a quantity to be mixed linearly:
+    "4.0 vs 4.5 angstrom" is a different contact, not twice something. The centers
+    are spread over the interval the distances actually span, [d_min, cutoff],
+    and each basis function answers "how close is this distance to my center?".
+    """
+
+    def __init__(self, d_min, cutoff, n_rbf=16):
+        super().__init__()
+        if n_rbf < 2:
+            raise ValueError(f"n_rbf must be >= 2, got {n_rbf}")
+        if not cutoff > d_min:
+            raise ValueError(f"empty distance range: d_min={d_min}, cutoff={cutoff}")
+        centers = torch.linspace(d_min, cutoff, n_rbf)
+        self.register_buffer("centers", centers)
+        # width of one basis function = spacing of the centers
+        self.gamma = 1.0 / (centers[1] - centers[0]).item() ** 2
+
+    def forward(self, d):
+        """[N, 1] -> [N, n_rbf]"""
+        # A distance outside [d_min, cutoff] would fall far from every center and give
+        # an all-zero vector, i.e. an edge silently carrying no distance information.
+        # Clamping makes it read as "at the boundary" instead, which is honest and
+        # keeps a gradient. It only ever touches values the data should not contain:
+        # run lightning_logs/_verify/check_distances.py to see whether it does.
+        d = d.clamp(self.centers[0], self.centers[-1])
+        return torch.exp(-self.gamma * (d - self.centers) ** 2)
+
+
+def embedding_dim(num_categories, max_dim=16):
+    """Embedding size from the cardinality: a 7-valued feature does not need 64 dimensions."""
+    return min(max_dim, max(2, num_categories // 2))
+
+
+class FeatureEncoder(nn.Module):
+    """
+    Third feature encoder, selected in DualGraphTokenizer via embedding_type="encoder".
+
+    Unlike FeatureTokenizer (same treatment for every feature) and
+    DenseFeatureEmbedding (one embedding size for every categorical), it handles
+    each feature according to what it actually is:
+
+      continuous   -> standardized (BatchNorm over the raw column), kept as a scalar
+      binary       -> kept as a 0/1 scalar (an Embedding(2, d) is an equivalent
+                      reparameterization of it, with d times more parameters)
+      categorical  -> nn.Embedding, size derived from the cardinality
+      distance     -> radial basis expansion over [d_min, d_max]
+
+    Everything is concatenated and projected by one MLP, so the output shape
+    matches the other two encoders and they stay interchangeable.
+
+    A categorical feature with num_categories == 2 is detected as binary; a
+    continuous feature marked 'distance': True in the schema is expanded with the
+    radial basis (and needs `distance_range`). With n_rbf=0 the expansion is
+    disabled and the distance is treated as an ordinary standardized scalar,
+    which gives the "encoder without RBF" ablation variant.
+    """
+
+    def __init__(self, schema, hidden_sizes, distance_range=None, max_emb_dim=16, n_rbf=16):
+        """
+        Args:
+          schema: list of dicts {'type': 'continuous' | 'categorical',
+                                 ['num_categories': int], ['distance': bool]}
+          hidden_sizes: list of ints for the MLP (same convention as the other
+                        encoders; the last element is the output dimension).
+          distance_range: (d_min, d_max) in angstrom for the distance columns of this
+                        schema, from gmnbind.data.schemas.distance_ranges(processed_dir).
+                        Required if the schema has a 'distance' feature and n_rbf > 0.
+          max_emb_dim: upper bound on the size of a categorical embedding.
+          n_rbf: number of radial basis functions per distance (0 disables the expansion).
+        """
+        super().__init__()
+        self.schema = schema
+        self.embeddings = nn.ModuleDict()
+        self.rbfs = nn.ModuleDict()
+        self.kinds = []          # how each column is actually handled
+        n_scalar, input_dim = 0, 0
+
+        for i, feat in enumerate(schema):
+            kind = feat['type']
+            if feat.get('distance', False) and n_rbf > 0:
+                if distance_range is None:
+                    raise ValueError(
+                        f"feature {i} ({feat.get('name', '?')}) is a distance but no "
+                        "distance_range was given: pass "
+                        "gmnbind.data.schemas.distance_ranges(processed_dir)[<schema>]"
+                    )
+                d_min, d_max = distance_range
+                self.rbfs[str(i)] = RBFExpansion(d_min, d_max, n_rbf)
+                self.kinds.append('distance')
+                input_dim += n_rbf
+            elif kind == 'categorical' and feat['num_categories'] == 2:
+                # a 0/1 scalar carries the same information as an Embedding(2, d)
+                self.kinds.append('binary')
+                input_dim += 1
+            elif kind == 'categorical':
+                d = embedding_dim(feat['num_categories'], max_emb_dim)
+                # Keys are stringified indices (ModuleDict requires string keys).
+                self.embeddings[str(i)] = nn.Embedding(feat['num_categories'], d)
+                self.kinds.append('categorical')
+                input_dim += d
+            elif kind == 'continuous':
+                self.kinds.append('continuous')
+                n_scalar += 1
+                input_dim += 1
+            else:
+                raise ValueError(f"Unknown feature type: {kind}")
+
+        # Columns standardized together by the BatchNorm (affine=False: pure
+        # standardization, the MLP right after already has weights and bias).
+        self.cont_idx = [i for i, k in enumerate(self.kinds) if k == 'continuous']
+        self.scaler = nn.BatchNorm1d(n_scalar, affine=False) if n_scalar else None
+
+        # Final MLP that mixes all features together and projects to hidden_sizes[-1].
+        layers = [nn.Linear(input_dim, hidden_sizes[0])]
+        for i in range(1, len(hidden_sizes)):
+            layers.append(nn.ReLU())
+            layers.append(nn.Linear(hidden_sizes[i - 1], hidden_sizes[i]))
+        self.mlp = nn.Sequential(*layers)
+
+    def forward(self, x):
+        """
+        Args:
+          x: [N, n_features] float tensor. Categorical columns are stored as
+             floats but cast to long before being passed to nn.Embedding.
+        Returns:
+          [N, hidden_sizes[-1]] tensor.
+        """
+        scaled = self.scaler(x[:, self.cont_idx]) if self.scaler is not None else None
+
+        parts, k = [], 0
+        for i, kind in enumerate(self.kinds):
+            if kind == 'categorical':
+                parts.append(self.embeddings[str(i)](x[:, i].long()))
+            elif kind == 'distance':
+                parts.append(self.rbfs[str(i)](x[:, i:i + 1]))
+            elif kind == 'continuous':
+                parts.append(scaled[:, k:k + 1])
+                k += 1
+            else:                                  # binary: kept as a 0/1 scalar
+                parts.append(x[:, i:i + 1])
+
+        return self.mlp(torch.cat(parts, dim=-1))
+
+
 class DualGraphTokenizer(nn.Module):
     """
     Tokenizes nodes and edges of both protein and ligand graphs into the same
@@ -155,7 +303,8 @@ class DualGraphTokenizer(nn.Module):
 
     def __init__(self, token_dim,
                  node_hidden_sizes, edge_protein_hidden_sizes, edge_ligand_hidden_sizes,
-                 embedding_type="tokenizer", cat_emb_dim=8):
+                 embedding_type="tokenizer", cat_emb_dim=8,
+                 distance_ranges=None, max_emb_dim=16, n_rbf=16):
         """
         Args:
           token_dim: individual projection dimension for each feature.
@@ -163,9 +312,15 @@ class DualGraphTokenizer(nn.Module):
           node_hidden_sizes: list of ints for the single node MLP.
           edge_protein_hidden_sizes: list of ints for the protein edge MLP.
           edge_ligand_hidden_sizes: list of ints for the ligand edge MLP.
-          embedding_type: feature encoder to use, "tokenizer" (FeatureTokenizer)
-            or "dense" (DenseFeatureEmbedding). The two are interchangeable.
+          embedding_type: feature encoder to use, "tokenizer" (FeatureTokenizer),
+            "dense" (DenseFeatureEmbedding) or "encoder" (FeatureEncoder).
+            The three are interchangeable.
           cat_emb_dim: categorical embedding size, used only when embedding_type="dense".
+          distance_ranges: {'protein_edge': (d_min, d_max), 'ligand_edge': (d_min, d_max)}
+            from gmnbind.data.schemas.distance_ranges(processed_dir); used only when
+            embedding_type="encoder" (and only if n_rbf > 0).
+          max_emb_dim: upper bound on a categorical embedding, only for "encoder".
+          n_rbf: radial basis functions per distance, only for "encoder" (0 disables them).
         """
         super().__init__()
 
@@ -174,19 +329,28 @@ class DualGraphTokenizer(nn.Module):
         self.norm_prot_edges = nn.LayerNorm(edge_protein_hidden_sizes[-1])
         self.norm_lig_edges  = nn.LayerNorm(edge_ligand_hidden_sizes[-1])
 
+        # make_enc(schema, hidden_sizes, distance_range): distance_range is used
+        # only by FeatureEncoder, the other two encoders ignore it.
         if embedding_type == "tokenizer":
-            def make_enc(schema, hidden_sizes):
+            def make_enc(schema, hidden_sizes, distance_range=None):
                 return FeatureTokenizer(schema, token_dim, mlp_hidden_layers=hidden_sizes)
         elif embedding_type == "dense":
-            def make_enc(schema, hidden_sizes):
+            def make_enc(schema, hidden_sizes, distance_range=None):
                 return DenseFeatureEmbedding(schema, hidden_sizes=hidden_sizes, cat_emb_dim=cat_emb_dim)
+        elif embedding_type == "encoder":
+            def make_enc(schema, hidden_sizes, distance_range=None):
+                return FeatureEncoder(schema, hidden_sizes, distance_range=distance_range,
+                                      max_emb_dim=max_emb_dim, n_rbf=n_rbf)
         else:
             raise ValueError(f"Unknown embedding_type: {embedding_type}")
 
+        ranges = distance_ranges or {}
         self.protein_node_enc = make_enc(PROTEIN_NODE_SCHEMA, node_hidden_sizes)
-        self.protein_edge_enc = make_enc(PROTEIN_EDGE_SCHEMA, edge_protein_hidden_sizes)
+        self.protein_edge_enc = make_enc(PROTEIN_EDGE_SCHEMA, edge_protein_hidden_sizes,
+                                         ranges.get("protein_edge"))
         self.ligand_node_enc  = make_enc(LIGAND_NODE_SCHEMA,  node_hidden_sizes)
-        self.ligand_edge_enc  = make_enc(LIGAND_EDGE_SCHEMA,  edge_ligand_hidden_sizes)
+        self.ligand_edge_enc  = make_enc(LIGAND_EDGE_SCHEMA,  edge_ligand_hidden_sizes,
+                                         ranges.get("ligand_edge"))
 
     def forward(self, prot_batch_in, lig_batch_in):
         """
