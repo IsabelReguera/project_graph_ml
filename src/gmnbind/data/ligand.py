@@ -7,6 +7,8 @@ import torch
 import yaml
 from pathlib import Path
 
+from gmnbind.data.schemas import ELEMENTS, OTHER_ELEMENT
+
 # default featurization config (used when no cfg is passed, e.g. in the notebooks)
 FEATURES_CONFIG = Path(__file__).resolve().parents[3] / "configs" / "data" / "complex_features.yaml"
 
@@ -93,8 +95,9 @@ class Ligand:
 
     def _get_node_features(self):
         """Atom features, shape [N, 7] (column order must match LIGAND_NODE_SCHEMA):
-            atomic number  -> raw Z; mapped to a small element index when the
-                              graph is loaded (see schemas.ELEMENTS and ComplexDataset)
+            element        -> index in schemas.ELEMENTS (0 = other), not the raw
+                              atomic number: 13 categories instead of 120, so every
+                              row of the embedding table actually gets a gradient
             degree         -> number of bonded heavy atoms
             total Hs       -> total number of hydrogens
             formal charge  -> formal charge of the atom
@@ -105,7 +108,7 @@ class Ligand:
         feats = []
         for atom in self.mol.GetAtoms():
             feats.append([
-                atom.GetAtomicNum(),
+                ELEMENTS.get(atom.GetAtomicNum(), OTHER_ELEMENT),
                 atom.GetDegree(),
                 atom.GetTotalNumHs(),
                 atom.GetFormalCharge(),

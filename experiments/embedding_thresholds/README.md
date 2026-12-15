@@ -19,6 +19,8 @@ run_training.py    trains the 12-run grid, resume-safe
 00_runs.ipynb      training curves run by run (dropdown) and all runs together
 01_complexes.ipynb v2 vs v3: graph statistics, drawings and contact maps
 02_embeddings.ipynb the three encoders: similarity maps, differences, curves
+03_attention.ipynb  cross-graph attention of the gmn runs: heatmaps, 3D links,
+                    selectivity and whether it lands on the binding site
 extraction.py      embedding extraction and similarity maps used by notebook 02
 runs.csv           one row per finished run: configuration + best-epoch metrics
 logs/<name>/version_0/

@@ -6,8 +6,12 @@
 # The exact config used for each version is stored in data/processed/{version}/meta.json.
 #
 # v1: featurization used for the exam paper (original preprocessing).
+# v2: same graphs as v1, index filter widened to Kd + Ki.
+# v3: smaller thresholds (protein 6.5 A, ligand 3.5 A).
+# v4: no protein self-loops (long_interaction_threshold 1) and the element index
+#     written in place of the raw atomic number. v1-v3 are not readable any more.
 
-version: v3_smaller_thresholds
+version: v4_fixed_features
 index: data/index/index.csv
 structures_dir: data/raw/pdbbind_v2020/generalset
 
@@ -16,14 +20,12 @@ protein:
   granularity: residue          # one node per residue (Cα)
   edges:
     peptide_bonds: true         # covalent backbone edges
-    distance_threshold: 6.5     # Å, Cα–Cα spatial contacts
-    # TODO: must be 1, not 0. With 0 the diagonal of the distance matrix passes and
-    # every residue gets a self-loop with distance 0 (~16% of the protein edges);
-    # with 1 only the diagonal is discarded, consecutive residues are kept.
-    # Left at 0 so the existing versions still match their config: the self-loops
-    # are dropped at load time (data/complex_dataset.drop_self_loops). Set it to 1
-    # and bump `version` the next time the complexes are regenerated.
-    long_interaction_threshold: 0
+    distance_threshold: 6.5     # Å, Cα–Cα spatial contacts - prova abbassare a 4
+    # 1, not 0: with 0 the diagonal of the distance matrix passes and every residue
+    # gets a self-loop with distance 0 (~16% of the protein edges in v1/v2/v3).
+    # With 1 only the diagonal is discarded and consecutive residues are kept,
+    # since for them abs(i - j) == 1.
+    long_interaction_threshold: 1
   node_features:                # column order must match PROTEIN_NODE_SCHEMA
     - meiler                    # 7 values
     - b_factor
@@ -33,9 +35,9 @@ ligand:
   source: sdf                   # crystal pose from _ligand.sdf
   fallback_to_smiles: false      # v1 behavior: if SDF fails, embed 3D from SMILES (ETKDGv3 + MMFF)
   add_hydrogens: false          # heavy-atom graph
-  distance_cutoff: 3.5          # Å, virtual edges between non-bonded atoms
+  distance_cutoff: 3.5          # Å, virtual edges between non-bonded atoms - prova abbassare a 2
   node_features:                # column order must match LIGAND_NODE_SCHEMA
-    - atomic_number             # raw Z on disk, mapped to an element index at load time (schemas.ELEMENTS)
+    - element                   # index in schemas.ELEMENTS, 0 = other (13 categories)
     - degree
     - total_hs
     - formal_charge

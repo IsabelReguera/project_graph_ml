@@ -41,12 +41,16 @@ floats and cast to `long` inside the encoder.
 | 0 | `bond_type` | categorical, 2 | 0 = spatial contact, 1 = peptide bond |
 | 1 | `ca_distance` | continuous, **distance** | 3.5 Å to `protein.edges.distance_threshold` |
 
-The protein graphs as saved also contain one self-loop per residue, with distance
-0 and bond type 0, because `long_interaction_threshold` was 0 when they were
-generated. `ComplexDataset` drops them on load (`drop_self_loops`), so the
-encoders never see them. `RBFExpansion` clamps a distance into the range of its
-centers anyway, so an out-of-range value reads as "at the boundary" instead of
-producing an all-zero vector with no gradient.
+Data generated before `v4_fixed_features` also held one self-loop per residue,
+with distance 0 and bond type 0, because `long_interaction_threshold` was 0: the
+diagonal of the distance matrix passed and about 16% of the protein edges were
+a residue with itself. It is 1 from `v4` on, which discards exactly the diagonal
+and keeps the consecutive residues.
+
+Independently of that, `RBFExpansion` clamps a distance into the range of its
+centers, so a value outside it reads as "at the boundary" instead of producing an
+all-zero vector with no gradient. That still matters: about 0.05% of the protein
+contacts are shorter than 3.5 A in distorted structures.
 
 ### `ligand.x` — [N_atoms, 7]
 
@@ -71,21 +75,17 @@ still at its initialization value. Pooling them into a trained `other` row also
 means an element seen only in the test set gets a meaningful vector instead of
 noise.
 
-**Where the mapping happens.** The `.pt` files store the raw atomic number:
-`ligand.py` writes `atom.GetAtomicNum()`, so what is on disk is the physical
-quantity and the choice of vocabulary stays on the model side. The conversion is
-applied once, when a graph is loaded, in `ComplexDataset.__getitem__`:
+**Where the mapping happens.** In `ligand.py`, when the graph is generated:
 
 ```python
-ligand.x[:, 0] = ELEMENT_LUT[ligand.x[:, 0].long()]
+ELEMENTS.get(atom.GetAtomicNum(), OTHER_ELEMENT)
 ```
 
-This is the **only** place it is applied, and it must stay that way: applying it
-twice would silently corrupt the column (index 3 = C would be re-read as
-Z = 3 = Li, hence `other`). The consequence is that the data on disk and the
-data the model sees differ in this one column, which `meta.json` does not
-record — the upside is that changing the vocabulary costs nothing and never
-requires reprocessing the complexes.
+so the index is what the `.pt` files hold, and `ComplexDataset` loads them
+unchanged. This is the **only** place the mapping is applied, and it must stay
+that way: applying it a second time would silently corrupt the column, since
+index 3 = C would be re-read as Z = 3 = Li and fall into `other`. Changing the
+vocabulary therefore means regenerating the complexes under a new `version`.
 
 ### `ligand.edge_attr` — [E, 3]
 

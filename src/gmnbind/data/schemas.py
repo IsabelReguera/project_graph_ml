@@ -51,10 +51,10 @@ LIGAND_EDGE_SCHEMA = [
 ]
 
 # ---------------------------------------------------------------------------
-# Element vocabulary -> the first ligand node feature is stored on disk as the
-# raw atomic number (Z) and mapped to this small index when the graph is loaded
-# (ComplexDataset.__getitem__). The mapping lives HERE ONLY: applying it twice
-# would corrupt the column (index 3 = C would be re-read as Z = 3 = Li).
+# Element vocabulary -> the first ligand node feature is this index, not the raw
+# atomic number. ligand.py applies the mapping when the graph is generated, and
+# that is the ONLY place it is applied: a second application would corrupt the
+# column (index 3 = C would be re-read as Z = 3 = Li, hence OTHER_ELEMENT).
 #
 # Measured on 2,720 PDBbind v2020 ligands: these 12 elements cover 99.999% of
 # the atoms, and only 0.11% of the ligands contain anything else (Fe, Ru, Zn,
