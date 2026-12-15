@@ -1,7 +1,6 @@
 """Baseline: two independent GNNs (protein and ligand) with no communication between graphs."""
 import torch
 import torch.nn as nn
-import pytorch_lightning as pl
 from torch_geometric.nn import GINEConv, global_mean_pool
 from gmnbind.models.base import BaseAffinityModel
 
@@ -16,13 +15,15 @@ class BaselineGNN(BaseAffinityModel):
                      num_layers=2, dropout_p=0.1, normalization=True,
                      lr=1e-3, max_lr=1e-3, min_lr=1e-6, l2_norm=0.0,
                      warmup_step_percentage=0.1, use_dynamic_schedule=False,
-                     embedding_type="tokenizer", cat_emb_dim=8):
+                     embedding_type="tokenizer", cat_emb_dim=8,
+                     distance_ranges=None, max_emb_dim=16, n_rbf=16):
 
         super().__init__(token_dim, node_embedding_dims, edge_embedding_dims,
                  num_layers, dropout_p, normalization,
                  lr, max_lr, min_lr, l2_norm,
                  warmup_step_percentage, use_dynamic_schedule,
-                 embedding_type, cat_emb_dim)
+                 embedding_type, cat_emb_dim,
+                 distance_ranges, max_emb_dim, n_rbf)
         
         #GNN layers for protein and ligand
         self.prot_gnn_layers = nn.ModuleList([
