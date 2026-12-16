@@ -2,6 +2,16 @@ import torch
 import torch.nn as nn
 from gmnbind.data.schemas import DATASET_SCHEMAS
 
+ACTIVATIONS = {"relu": nn.ReLU, "gelu": nn.GELU}
+
+
+def make_activation(name="relu"):
+    """A new activation module. Every MLP of the models goes through this, so the
+    choice is one config key instead of a dozen hard-coded nn.ReLU()."""
+    if name not in ACTIVATIONS:
+        raise ValueError(f"Unknown activation: {name}. Available: {list(ACTIVATIONS)}")
+    return ACTIVATIONS[name]()
+
 PROTEIN_NODE_SCHEMA = DATASET_SCHEMAS['protein_node']
 LIGAND_NODE_SCHEMA = DATASET_SCHEMAS['ligand_node']
 PROTEIN_EDGE_SCHEMA = DATASET_SCHEMAS['protein_edge']
@@ -20,7 +30,7 @@ class FeatureTokenizer(nn.Module):
     Output: [N_nodes, hidden_dim[-1]]
     """
 
-    def __init__(self, schema, token_dim, mlp_hidden_layers=None):
+    def __init__(self, schema, token_dim, mlp_hidden_layers=None, activation="relu"):
         """
         Args:
           schema: list of dicts {'type': 'continuous'|'categorical', ['num_categories': int]}
@@ -47,7 +57,7 @@ class FeatureTokenizer(nn.Module):
             n_layers = len(mlp_hidden_layers)
             layers = [nn.Linear(mlp_input_dim, mlp_hidden_layers[0])]
             for i in range(1, n_layers):
-                layers.append(nn.ReLU())
+                layers.append(make_activation(activation))
                 layers.append(nn.Linear(mlp_hidden_layers[i - 1], mlp_hidden_layers[i]))
             self.mlp = nn.Sequential(*layers)
             
@@ -90,7 +100,7 @@ class DenseFeatureEmbedding(nn.Module):
     interchangeable inside DualGraphTokenizer.
     """
 
-    def __init__(self, schema, hidden_sizes, cat_emb_dim=8):
+    def __init__(self, schema, hidden_sizes, cat_emb_dim=8, activation="relu"):
         """
         Args:
           schema: list of dicts {'type': 'continuous' | 'categorical',
@@ -119,7 +129,7 @@ class DenseFeatureEmbedding(nn.Module):
         # Final MLP that mixes all features together and projects to hidden_sizes[-1].
         layers = [nn.Linear(input_dim, hidden_sizes[0])]
         for i in range(1, len(hidden_sizes)):
-            layers.append(nn.ReLU())
+            layers.append(make_activation(activation))
             layers.append(nn.Linear(hidden_sizes[i - 1], hidden_sizes[i]))
         self.mlp = nn.Sequential(*layers)
 
@@ -207,7 +217,8 @@ class FeatureEncoder(nn.Module):
     which gives the "encoder without RBF" ablation variant.
     """
 
-    def __init__(self, schema, hidden_sizes, distance_range=None, max_emb_dim=16, n_rbf=16):
+    def __init__(self, schema, hidden_sizes, distance_range=None, max_emb_dim=16,
+                 n_rbf=16, activation="relu"):
         """
         Args:
           schema: list of dicts {'type': 'continuous' | 'categorical',
@@ -265,7 +276,7 @@ class FeatureEncoder(nn.Module):
         # Final MLP that mixes all features together and projects to hidden_sizes[-1].
         layers = [nn.Linear(input_dim, hidden_sizes[0])]
         for i in range(1, len(hidden_sizes)):
-            layers.append(nn.ReLU())
+            layers.append(make_activation(activation))
             layers.append(nn.Linear(hidden_sizes[i - 1], hidden_sizes[i]))
         self.mlp = nn.Sequential(*layers)
 
@@ -304,7 +315,7 @@ class DualGraphTokenizer(nn.Module):
     def __init__(self, token_dim,
                  node_hidden_sizes, edge_protein_hidden_sizes, edge_ligand_hidden_sizes,
                  embedding_type="tokenizer", cat_emb_dim=8,
-                 distance_ranges=None, max_emb_dim=16, n_rbf=16):
+                 distance_ranges=None, max_emb_dim=16, n_rbf=16, activation="relu"):
         """
         Args:
           token_dim: individual projection dimension for each feature.
@@ -333,14 +344,17 @@ class DualGraphTokenizer(nn.Module):
         # only by FeatureEncoder, the other two encoders ignore it.
         if embedding_type == "tokenizer":
             def make_enc(schema, hidden_sizes, distance_range=None):
-                return FeatureTokenizer(schema, token_dim, mlp_hidden_layers=hidden_sizes)
+                return FeatureTokenizer(schema, token_dim, mlp_hidden_layers=hidden_sizes,
+                                        activation=activation)
         elif embedding_type == "dense":
             def make_enc(schema, hidden_sizes, distance_range=None):
-                return DenseFeatureEmbedding(schema, hidden_sizes=hidden_sizes, cat_emb_dim=cat_emb_dim)
+                return DenseFeatureEmbedding(schema, hidden_sizes=hidden_sizes,
+                                             cat_emb_dim=cat_emb_dim, activation=activation)
         elif embedding_type == "encoder":
             def make_enc(schema, hidden_sizes, distance_range=None):
                 return FeatureEncoder(schema, hidden_sizes, distance_range=distance_range,
-                                      max_emb_dim=max_emb_dim, n_rbf=n_rbf)
+                                      max_emb_dim=max_emb_dim, n_rbf=n_rbf,
+                                      activation=activation)
         else:
             raise ValueError(f"Unknown embedding_type: {embedding_type}")
 

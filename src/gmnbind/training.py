@@ -70,6 +70,7 @@ def model_kwargs(model_cfg):
         cat_emb_dim=model_cfg.get("cat_emb_dim", 8),
         max_emb_dim=model_cfg.get("max_emb_dim", 16),
         n_rbf=model_cfg.get("n_rbf", 16),
+        activation=model_cfg.get("activation", "relu"),
     )
 
 

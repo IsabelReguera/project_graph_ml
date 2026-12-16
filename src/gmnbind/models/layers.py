@@ -3,6 +3,7 @@ import torch
 import torch.nn as nn
 from torch_geometric.nn import GINEConv
 from torch_geometric.utils import to_dense_batch
+from gmnbind.models.tokenizer import make_activation
 
 class CrossGraphAttention(nn.Module):
     """
@@ -77,21 +78,21 @@ class GMNLayer(nn.Module):
     intra-graph message passing (GINEConv) + cross-graph attention,
     node update from [h_i, intra-graph message, h_i - cross-graph context].
     """
-    def __init__(self, node_dim, edge_dim, dropout_p=0.1, use_norm=True):
+    def __init__(self, node_dim, edge_dim, dropout_p=0.1, use_norm=True, activation="relu"):
         super().__init__()
 
         # 1. Intra-graph message passing (same as the baseline)
         self.intra_prot = GINEConv(
             nn.Sequential(
                 nn.Linear(node_dim, node_dim),
-                nn.ReLU(),
+                make_activation(activation),
                 nn.Linear(node_dim, node_dim)
             ), edge_dim=edge_dim
         )
         self.intra_lig = GINEConv(
             nn.Sequential(
                 nn.Linear(node_dim, node_dim),
-                nn.ReLU(),
+                make_activation(activation),
                 nn.Linear(node_dim, node_dim)
             ), edge_dim=edge_dim
         )
@@ -105,7 +106,7 @@ class GMNLayer(nn.Module):
             layers = [nn.Linear(node_dim * 3, node_dim)]
             if use_norm:
                 layers.append(nn.LayerNorm(node_dim))
-            layers.append(nn.ReLU())
+            layers.append(make_activation(activation))
             # layers.append(nn.Dropout(dropout_p))  # removed: dropout as last op here made training unstable
             return nn.Sequential(*layers)
 

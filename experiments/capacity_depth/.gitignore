@@ -1,0 +1,4 @@
+# trained weights stay local: 24 of them, and git would keep every version forever
+*.ckpt
+
+.ipynb_checkpoints/

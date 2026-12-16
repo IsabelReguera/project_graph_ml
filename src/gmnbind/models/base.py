@@ -1,6 +1,6 @@
 import pytorch_lightning as pl
 from gmnbind.metrics import all_metrics
-from gmnbind.models.tokenizer import DualGraphTokenizer
+from gmnbind.models.tokenizer import DualGraphTokenizer, make_activation
 import torch
 import torch.nn as nn
 import math
@@ -11,7 +11,7 @@ class BaseAffinityModel(pl.LightningModule):
                  lr=1e-3, max_lr=1e-3, min_lr=1e-6, l2_norm=0.0,
                  warmup_step_percentage=0.1, use_dynamic_schedule=False,
                  embedding_type="tokenizer", cat_emb_dim=8,
-                 distance_ranges=None, max_emb_dim=16, n_rbf=16):
+                 distance_ranges=None, max_emb_dim=16, n_rbf=16, activation="relu"):
 
         super().__init__()
         self.save_hyperparameters()
@@ -33,6 +33,7 @@ class BaseAffinityModel(pl.LightningModule):
             distance_ranges=distance_ranges,
             max_emb_dim=max_emb_dim,
             n_rbf=n_rbf,
+            activation=activation,
         )
         
     # the prediction head MLP is built by the subclass with _build_head(), used in both models  
@@ -42,7 +43,7 @@ class BaseAffinityModel(pl.LightningModule):
         if self.hparams.normalization:
             layers.append(nn.LayerNorm(d))
         layers += [
-            nn.ReLU(), 
+            make_activation(self.hparams.activation), 
             nn.Dropout(self.hparams.dropout_p), 
             nn.Linear(d, 1)
         ]
