@@ -134,6 +134,40 @@ def effective_rank(embeddings):
     return float(s.sum() ** 2 / (s ** 2).sum())
 
 
+def row_statistics(attention):
+    """
+    Per-row selectivity of one attention matrix [rows, columns].
+
+    norm_entropy      H / log(N): 1 is a uniform row, 0 a single spike. This is
+                      what decides whether every node receives the same context.
+    max_over_uniform  largest weight of a row, against the 1/N of a uniform one.
+    top5_mass         mass on the 5% most attended nodes; 0.05 under uniform attention.
+    """
+    n = attention.shape[1]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        entropy = -np.nansum(np.where(attention > 0, attention * np.log(attention), 0.0), axis=1)
+    k = max(1, int(round(0.05 * n)))
+    return {"norm_entropy": float((entropy / np.log(n)).mean()),
+            "max_over_uniform": float((attention.max(axis=1) * n).mean()),
+            "top5_mass": float(np.sort(attention, axis=1)[:, -k:].sum(axis=1).mean())}
+
+
+def spatial_enrichment(attention, pos_rows, pos_columns, within):
+    """
+    How concentrated the attention is on pairs that are actually close.
+
+    Returns (mass on pairs under `within`, share of pairs under `within`, their
+    ratio). 1 means the weights ignore the geometry, 10 means they are ten times
+    as concentrated on contacts as chance would give.
+    """
+    distances = np.linalg.norm(np.asarray(pos_rows)[:, None, :]
+                               - np.asarray(pos_columns)[None, :, :], axis=-1)
+    near = distances <= within
+    mass = float(attention[near].sum() / attention.sum())
+    share = float(near.mean())
+    return mass, share, (mass / share if share else float("nan"))
+
+
 def similarity_by_distance(embeddings, pos, bins):
     """
     Binned sums and counts of the pairwise cosine similarity against the
