@@ -1,0 +1,44 @@
+{
+  "version": "v4_wide",
+  "created": "2026-12-15T11:09:40",
+  "git_commit": "acdec58-dirty",
+  "config": {
+    "version": "v4_wide",
+    "index": "data/index/index.csv",
+    "structures_dir": "data/raw/pdbbind_v2020/generalset",
+    "protein": {
+      "structure": "protein",
+      "granularity": "residue",
+      "edges": {
+        "peptide_bonds": true,
+        "distance_threshold": 8,
+        "long_interaction_threshold": 1
+      },
+      "node_features": [
+        "meiler",
+        "b_factor",
+        "residue_type"
+      ]
+    },
+    "ligand": {
+      "source": "sdf",
+      "fallback_to_smiles": false,
+      "add_hydrogens": false,
+      "distance_cutoff": 5,
+      "node_features": [
+        "element",
+        "degree",
+        "total_hs",
+        "formal_charge",
+        "aromatic",
+        "in_ring",
+        "hybridization"
+      ],
+      "edge_features": [
+        "bond_type",
+        "conjugated",
+        "distance"
+      ]
+    }
+  }
+}
