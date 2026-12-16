@@ -36,7 +36,7 @@ model:
   node_embedding_dims: [64, 32]
   edge_embedding_dims: [64, 32]
 
-  dropout_p: 0.2
+  dropout_p: 0.35                   # same in every run; acts on the prediction head only
   normalization: true
 
   # optimization: linear warmup over 5% of the steps, then cosine decay to min_lr.

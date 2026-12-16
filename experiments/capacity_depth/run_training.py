@@ -149,6 +149,7 @@ def main():
             "size": run["size"],
             "node_dims": str(cfg["model"]["node_embedding_dims"]),
             "n_rbf": cfg["model"]["n_rbf"],
+            "dropout_p": cfg["model"]["dropout_p"],
             "activation": cfg["model"]["activation"],
             "seed": cfg["data"]["seed"],
             "n_params": n_params,
