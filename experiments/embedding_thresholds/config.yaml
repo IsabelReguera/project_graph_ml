@@ -42,6 +42,9 @@ model:
   l2_norm: 0.01
   use_dynamic_schedule: true
   warmup_percentage: 0.075 # 5/10 %
+  decay_power: 2.0                  # the squared cosine these runs were trained with;
+                                    # kept explicit so the logged results stay reproducible
+                                    # now that the default is the standard cosine (1.0)
 
 training:
   batch_size: 64

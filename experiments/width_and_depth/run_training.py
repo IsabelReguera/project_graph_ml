@@ -1,11 +1,16 @@
 """
 Width and regularization ladder, on v4 with one layer.
 
-    python experiments/width_regularization/run_training.py --list
-    python experiments/width_regularization/run_training.py
-    python experiments/width_regularization/run_training.py --only gmn_big
+    python experiments/width_and_depth/run_training.py --list
+    python experiments/width_and_depth/run_training.py
+    python experiments/width_and_depth/run_training.py --only gmn_big
 
-8 runs: {gmn, baseline} x {small, medium, big, xl}. The size axis is a regime:
+16 runs in two blocks:
+  A. {gmn, baseline} x {small, medium, big, xl} on v4, one layer
+  B. {gmn, baseline} x {1, 2, 3, 5} layers on v6, small width
+
+Block A asks which capacity regime works on a dense graph; block B asks whether
+depth, which hurt on v4, pays on a chain-like one. The size axis is a regime:
 hidden sizes, distance resolution, dropout and weight decay move together, each
 level getting the regularization its generalization gap calls for. A difference
 between two levels is therefore not attributable to the width alone.
@@ -38,6 +43,18 @@ RUNS_CSV = HERE / "runs.csv"
 
 MODELS = ["gmn", "baseline"]
 
+VERSIONS = {
+    "v4": "data/processed/v4_wide",      # protein 8 A, ligand 5 A: dense, mean degree ~10
+    "v6": "data/processed/v6_narrow",    # protein 4 A, ligand 2 A: a chain, mean degree ~1.6
+}
+
+# Block B: depths tried on v6. The receptive field on a chain grows by one step
+# per layer, so the low end is where the change is steepest; 5 matches the number
+# of propagation steps of the original GMN paper. Nothing deeper, because the
+# GMNLayer has no explicit residual and past ~8 layers a failure to optimize
+# would be indistinguishable from oversmoothing.
+DEPTHS = [1, 2, 3, 5]
+
 # Each level carries its own regularization: the gap measured on capacity_depth
 # says small has nothing to memorise while big memorises heavily.
 SIZES = {
@@ -52,15 +69,31 @@ SIZES = {
 
 
 def grid():
-    """The 8 runs, cheapest first. Name: <model>_<size>."""
-    return [{"name": f"{model}_{size}", "model_type": model, "size": size}
-            for size in SIZES for model in MODELS]
+    """
+    The 16 runs, cheapest block first. Name: <model>_<version>_<size>_L<layers>.
+
+    Block A: v4, one layer, the four width/regularization levels.
+    Block B: v6, the small level, the four depths.
+    """
+    runs = []
+    for size in SIZES:                                   # A
+        for model in MODELS:
+            runs.append({"version": "v4", "size": size, "layers": 1, "model_type": model})
+    for layers in DEPTHS:                                # B
+        for model in MODELS:
+            runs.append({"version": "v6", "size": "small", "layers": layers,
+                         "model_type": model})
+    for run in runs:
+        run["name"] = f"{run['model_type']}_{run['version']}_{run['size']}_L{run['layers']}"
+    return runs
 
 
 def run_config(base, run):
     cfg = deepcopy(base)
     size = SIZES[run["size"]]
+    cfg["data"]["processed_dir"] = VERSIONS[run["version"]]
     cfg["model"]["model_type"] = run["model_type"]
+    cfg["model"]["num_layers"] = run["layers"]
     cfg["model"]["node_embedding_dims"] = list(size["dims"])
     cfg["model"]["edge_embedding_dims"] = list(size["dims"])
     cfg["model"]["n_rbf"] = size["n_rbf"]
@@ -130,12 +163,12 @@ def main():
     done = set() if args.redo else already_done()
 
     if args.list:
-        print(f"{'run':20s} {'model':9s} {'size':7s} {'dims':12s} {'n_rbf':>5s} "
+        print(f"{'run':28s} {'data':5s} {'L':>2s} {'size':7s} {'dims':12s} {'n_rbf':>5s} "
               f"{'drop':>5s} {'l2':>6s} {'params':>9s} status")
         for r in runs:
             size = SIZES[r["size"]]
             n_params = count_parameters(run_config(base, r))
-            print(f"{r['name']:20s} {r['model_type']:9s} {r['size']:7s} "
+            print(f"{r['name']:28s} {r['version']:5s} {r['layers']:>2d} {r['size']:7s} "
                   f"{str(size['dims']):12s} {size['n_rbf']:>5d} {size['dropout_p']:>5.2f} "
                   f"{size['l2_norm']:>6.3f} {n_params:>9,d} "
                   f"{'done' if r['name'] in done else '-'}")
@@ -150,9 +183,9 @@ def main():
         n_params = count_parameters(cfg)
 
         print("=" * 78)
-        print(f"[{i}/{len(todo)}] {run['name']}   ({run['model_type']}, {run['size']}, "
-              f"{size['dims']}, dropout {size['dropout_p']}, l2 {size['l2_norm']}, "
-              f"{n_params:,} parameters)")
+        print(f"[{i}/{len(todo)}] {run['name']}   ({run['model_type']}, {run['version']}, "
+              f"{run['layers']} layer(s), {size['dims']}, dropout {size['dropout_p']}, "
+              f"l2 {size['l2_norm']}, {n_params:,} parameters)")
         print("=" * 78)
 
         version_dir = _resolve(cfg["data"]["log_dir"]) / run["name"] / "version_0"
@@ -166,6 +199,8 @@ def main():
         save_row({
             "name": run["name"],
             "model_type": run["model_type"],
+            "data_version": run["version"],
+            "num_layers": run["layers"],
             "size": run["size"],
             "node_dims": str(size["dims"]),
             "n_rbf": size["n_rbf"],

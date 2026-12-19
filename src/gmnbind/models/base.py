@@ -11,7 +11,8 @@ class BaseAffinityModel(pl.LightningModule):
                  lr=1e-3, max_lr=1e-3, min_lr=1e-6, l2_norm=0.0,
                  warmup_step_percentage=0.1, use_dynamic_schedule=False,
                  embedding_type="tokenizer", cat_emb_dim=8,
-                 distance_ranges=None, max_emb_dim=16, n_rbf=16, activation="relu"):
+                 distance_ranges=None, max_emb_dim=16, n_rbf=16, activation="relu",
+                 decay_power=1.0):
 
         super().__init__()
         self.save_hyperparameters()
@@ -98,6 +99,15 @@ class BaseAffinityModel(pl.LightningModule):
         # AdamW with linear warmup + cosine decay schedule.
         # LR rises linearly for warmup_step_percentage of total steps, then decays
         # smoothly via cosine annealing down to min_lr.
+        #
+        # decay_power raises the cosine to a power, which controls how long the run
+        # stays at a high LR. 1.0 is the standard cosine annealing of the literature
+        # and the default here. Higher values drop the LR earlier and leave a long
+        # tail sitting on min_lr: at 2.0 the LR is already under 1e-4 by 66% of the
+        # run instead of 82%, and the integral of the LR over the run falls from
+        # 0.5 to 0.375 of max_lr, so the same epoch budget delivers a third less
+        # learning. Experiments run before this was exposed used 2.0 and set it
+        # explicitly in their config.
         if self.hparams.use_dynamic_schedule:
             max_lr = self.hparams.max_lr
             min_lr = self.hparams.min_lr
@@ -116,7 +126,7 @@ class BaseAffinityModel(pl.LightningModule):
             warmup_steps = int(total_steps * warmup_percentage)
             min_lr_ratio = min_lr / max_lr
             
-            decay_power = 2.0
+            decay_power = self.hparams.decay_power
             def cosine_with_warmup_lambda(step):
                 step = max(1, step)
 

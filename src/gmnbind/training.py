@@ -71,6 +71,7 @@ def model_kwargs(model_cfg):
         max_emb_dim=model_cfg.get("max_emb_dim", 16),
         n_rbf=model_cfg.get("n_rbf", 16),
         activation=model_cfg.get("activation", "relu"),
+        decay_power=model_cfg.get("decay_power", 1.0),
     )
 
 
