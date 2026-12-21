@@ -25,7 +25,7 @@
 data:
   processed_dir: "data/processed/v4_wide"  # patched per run (v4_wide | v6_narrow)
   split: "data/index/splits/v2020_casf"
-  log_dir: "experiments/width_regularization/logs"
+  log_dir: "experiments/width_and_depth/logs"
   seed: 47
 
 model:
