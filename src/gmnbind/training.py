@@ -22,6 +22,7 @@ from pytorch_lightning.callbacks import EarlyStopping, LearningRateMonitor, Mode
 from pytorch_lightning.loggers import CSVLogger
 
 from gmnbind.data.datamodule import ComplexDataModule
+from gmnbind.data.schemas import distance_ranges
 from gmnbind.models.baseline import BaselineGNN
 from gmnbind.models.gmn import GraphMatchingNetwork
 
@@ -67,15 +68,34 @@ def model_kwargs(model_cfg):
         use_dynamic_schedule=model_cfg["use_dynamic_schedule"],
         embedding_type=model_cfg.get("embedding_type", "tokenizer"),
         cat_emb_dim=model_cfg.get("cat_emb_dim", 8),
+        max_emb_dim=model_cfg.get("max_emb_dim", 16),
+        n_rbf=model_cfg.get("n_rbf", 16),
     )
 
 
-def build_model(model_cfg):
-    """Fresh, untrained model; model_type selects the class."""
+def build_model(model_cfg, processed_dir=None):
+    """
+    Fresh, untrained model; model_type selects the class.
+
+    embedding_type="encoder" expands the edge distances on a radial basis, whose
+    range depends on the cutoffs used to generate the data: processed_dir
+    (data/processed/<version>) is then required, the ranges are read from its
+    meta.json and saved in the hyperparameters of the model.
+    """
     model_type = model_cfg["model_type"]
     if model_type not in MODELS:
         raise ValueError(f"Unknown model_type '{model_type}'. Available: {list(MODELS)}")
-    return MODELS[model_type](**model_kwargs(model_cfg))
+
+    kwargs = model_kwargs(model_cfg)
+    if kwargs["embedding_type"] == "encoder" and kwargs["n_rbf"] > 0:
+        if processed_dir is None:
+            raise ValueError("embedding_type='encoder' needs processed_dir "
+                             "(data/processed/<version>) to read the distance ranges from meta.json")
+        # lists and not tuples: these end up in hparams.yaml, and a tuple would be
+        # written as !!python/tuple, which yaml.safe_load refuses to read back
+        kwargs["distance_ranges"] = {name: list(values) for name, values
+                                     in distance_ranges(_resolve(processed_dir)).items()}
+    return MODELS[model_type](**kwargs)
 
 
 def best_epoch_metrics(metrics_csv):
@@ -130,7 +150,7 @@ def train(config, split_dir=None, log_dir=None, name=None, version=None,
         split_dir=_resolve(split_dir or config["data"]["split"]),
         batch_size=config["training"]["batch_size"],
     )
-    model = build_model(config["model"])                        # fresh model
+    model = build_model(config["model"], config["data"]["processed_dir"])      # fresh model
 
     trainer = pl.Trainer(
         max_epochs=config["training"]["epochs"],
