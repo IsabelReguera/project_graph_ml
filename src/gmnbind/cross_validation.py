@@ -12,10 +12,10 @@ The model is selected by `model.model_type` in the config ("gmn" or "baseline").
 Each fold is trained with gmnbind.training.train (no checkpoint, no LR logging).
 For each fold a fresh model is trained with early stopping on val_loss. The fold's result is the row of
 metrics.csv with the lowest val_loss: all the metrics of a fold come from that same epoch.
-No checkpoint is saved.
+Each fold keeps its best checkpoint, so gmnbind.testing can score it again afterwards.
 
 Outputs in <log_dir>/<experiment_name>_cv/:
-    fold_i/            metrics.csv, hparams.yaml of each fold
+    fold_i/            metrics.csv, hparams.yaml and best.ckpt of each fold
     cv_folds.csv       one row per fold (best epoch + val metrics), updated after every fold
     cv_summary.json    mean and std of every metric over the folds
 """
@@ -64,9 +64,10 @@ def cross_validate(config, cv_dir=DEFAULT_CV_DIR, out_dir=None):
     rows = []
     for fold_dir in fold_dirs:
         print(f"\n===== {fold_dir.name} =====")
-        # one training per fold: no checkpoint, no LR logging; the fold result is read from metrics.csv
+        # one training per fold, each keeping its own best.ckpt in <out_dir>/<fold_i>/,
+        # so every fold can be re-evaluated afterwards by gmnbind.testing
         result = train(config, split_dir=fold_dir, log_dir=out_dir.parent, name=out_dir.name,
-                       version=fold_dir.name, save_checkpoint=False, lr_monitor=True)
+                       version=fold_dir.name, save_checkpoint=True, lr_monitor=True)
         rows.append({"fold": fold_dir.name, "best_epoch": result["best_epoch"], "n_epochs": result["n_epochs"],
                      **{k: v for k, v in result.items() if k.startswith("val_")}})
         pd.DataFrame(rows).to_csv(out_dir / "cv_folds.csv", index=False)   # saved after every fold

@@ -1,0 +1,63 @@
+# 5-fold cross-validation on v4, one layer: error bars on the main claim.
+#
+# Every number of the project so far comes from a single seed on one random split,
+# while four independent runs of embedding_thresholds sat within 0.005 Pearson.
+# That 0.005 is the noise floor, and several differences measured since are below
+# it. This experiment replaces point estimates with mean +/- std over 5 folds for
+# the four configurations the paper rests on.
+#
+# The regularization is per size, each at the best value measured so far:
+#   small   dropout 0.10, l2 0.005   (width_and_depth: val_loss 1.7910)
+#   big     dropout 0.35, l2 0.01    (capacity_depth:  val_loss 1.7009)
+# Not 0.45 / 0.05: that level cost the gmn 0.098 val_loss and every other metric
+# against its twin, so it is not the regularization `big` wants.
+#
+# The 285 CASF-2016 complexes are in no fold (7,420 train + 1,856 val per fold,
+# 9,276 of the 9,561 non-test complexes), so the test set stays clean.
+#
+# run_training.py patches per run:
+#     model.model_type             gmn | baseline
+#     model.node_embedding_dims    see SIZES in run_training.py
+#     model.edge_embedding_dims    idem
+#     model.n_rbf, dropout_p, l2_norm   from the same size
+#     model.experiment_name
+#
+# Everything else is identical in every run.
+
+data:
+  processed_dir: "data/processed/v4_wide"   # protein 8 A, ligand 5 A
+  split: "data/index/splits/v2020_casf"     # unused: the fold folder overrides it
+  log_dir: "experiments/cross_validation/logs"
+  seed: 47
+
+model:
+  experiment_name: "patched_per_run"
+  model_type: "gmn"                 # patched per run
+  embedding_type: "encoder"
+  activation: "gelu"
+
+  cat_emb_dim: 8                    # unused by "encoder"
+  token_dim: 64                     # unused by "encoder"
+  max_emb_dim: 16
+  n_rbf: 16                         # patched per run
+
+  num_layers: 1                     # settled: depth hurt on v4 in 10/12 comparisons
+  node_embedding_dims: [64, 32]     # patched per run
+  edge_embedding_dims: [64, 32]     # patched per run
+  dropout_p: 0.1                    # patched per run; acts on the prediction head only
+  normalization: true
+
+  lr: 0.0006                        # unused while use_dynamic_schedule is true
+  max_lr: 0.001
+  min_lr: 2.0e-05
+  l2_norm: 0.005                    # patched per run
+  use_dynamic_schedule: true
+  warmup_percentage: 0.05
+  decay_power: 1.0                  # standard cosine
+
+training:
+  batch_size: 64
+  epochs: 100
+  # No early stopping, on purpose: `epochs` is the length of the cosine, and every
+  # fold must run the same schedule or the folds are not comparable with each other.
+  patience: 100
