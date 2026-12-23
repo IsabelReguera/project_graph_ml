@@ -1,29 +1,30 @@
 """
-5-fold cross-validation of the four configurations the paper rests on.
+5-fold cross-validation of the configurations the paper rests on.
 
-    {gmn, baseline} x {small, big}, on v4 with one layer.
+    {gmn, baseline} x [ v4 small L1, v4 big L1, v6 small L3 ]
 
-Four configurations, five folds each: 20 trainings. Every fold of a configuration
+Six configurations, five folds each: 30 trainings. Every fold of a configuration
 shares the same config, seed and schedule, so the spread across folds measures the
 data split and nothing else.
 
+The two v4 entries carry the main claim (cross-attention against two independent
+GNNs, at low and at high capacity). The v6 entry carries the second one: on a graph
+that is almost pure topology, depth pays for the gmn and not for the baseline
+(1.8641 against 2.0084 at one layer, while the baseline stayed flat at ~1.94).
+
 What lands where:
-    logs/<name>/fold_i/     metrics.csv and hparams.yaml of each fold (written by Lightning)
+    logs/<name>/fold_i/         metrics.csv, hparams.yaml and best.ckpt of each fold
     logs/<name>/cv_folds.csv    one row per fold
     logs/<name>/cv_summary.json mean and std of every metric
-    runs.csv                ONE row per configuration: mean and std over the folds
+    runs.csv                    ONE row per configuration: mean and std over the folds
 
-runs.csv is the grouped view asked for - no per-fold rows. The per-fold detail stays
-inside each run folder for anyone who wants to check it.
-
-Note: cross_validate() trains without saving checkpoints, so these runs cannot be
-re-opened by the embedding and attention notebooks. Those keep using the single-split
-runs of width_and_depth.
+runs.csv is the grouped view - no per-fold rows. The per-fold detail stays inside each
+run folder for anyone who wants to check it.
 
 Usage:
     python experiments/cross_validation/run_training.py            # all of them, resuming
     python experiments/cross_validation/run_training.py --list     # preview, trains nothing
-    python experiments/cross_validation/run_training.py --only gmn_small
+    python experiments/cross_validation/run_training.py --only gmn_v6_small_L3
 """
 import argparse
 import time
@@ -43,6 +44,11 @@ CV_DIR = "data/index/splits/v2020_casf_cv5"
 
 MODELS = ["gmn", "baseline"]
 
+VERSIONS = {
+    "v4": "data/processed/v4_wide",      # protein 8 A, ligand 5 A: many neighbours per node
+    "v6": "data/processed/v6_narrow",    # protein 5 A, ligand 2.75 A: few neighbours per node
+}
+
 # Per size, the regularization that measured best for that size - not a single value
 # imposed on both. `small` at dropout 0.35 scored 1.8868 in capacity_depth against
 # 1.7910 at 0.10, so forcing big's regularization on it would handicap it by about
@@ -54,17 +60,27 @@ SIZES = {
     "big":   {"dims": [256, 128], "n_rbf": 32, "dropout_p": 0.35, "l2_norm": 0.01},
 }
 
+# One entry per architecture; each is run for both models, over all 5 folds.
+CONFIGURATIONS = [
+    {"version": "v4", "size": "small", "layers": 1},
+    {"version": "v4", "size": "big",   "layers": 1},
+    {"version": "v6", "size": "small", "layers": 3},
+]
+
 
 def grid():
-    """The 4 configurations, cheapest first. Name: <model>_<size>."""
-    return [{"name": f"{model}_{size}", "model_type": model, "size": size}
-            for size in SIZES for model in MODELS]
+    """The 6 configurations. Name: <model>_<version>_<size>_L<layers>."""
+    return [{"name": f"{model}_{c['version']}_{c['size']}_L{c['layers']}",
+             "model_type": model, **c}
+            for c in CONFIGURATIONS for model in MODELS]
 
 
 def run_config(base, run):
     cfg = deepcopy(base)
     size = SIZES[run["size"]]
+    cfg["data"]["processed_dir"] = VERSIONS[run["version"]]
     cfg["model"]["model_type"] = run["model_type"]
+    cfg["model"]["num_layers"] = run["layers"]
     cfg["model"]["node_embedding_dims"] = list(size["dims"])
     cfg["model"]["edge_embedding_dims"] = list(size["dims"])
     cfg["model"]["n_rbf"] = size["n_rbf"]
@@ -100,14 +116,14 @@ def main():
     done = already_done()
 
     if args.list:
-        print(f"{'run':16s} {'model':9s} {'size':6s} {'dims':12s} {'n_rbf':>5s} "
-              f"{'drop':>5s} {'l2':>6s} {'params':>9s} status")
+        print(f"{'run':26s} {'model':9s} {'data':5s} {'L':>2s} {'size':6s} {'dims':12s} "
+              f"{'n_rbf':>5s} {'drop':>5s} {'l2':>6s} {'params':>9s} status")
         for r in runs:
             size = SIZES[r["size"]]
             n_params = count_parameters(run_config(base, r))
-            print(f"{r['name']:16s} {r['model_type']:9s} {r['size']:6s} "
-                  f"{str(size['dims']):12s} {size['n_rbf']:>5d} {size['dropout_p']:>5.2f} "
-                  f"{size['l2_norm']:>6.3f} {n_params:>9,d} "
+            print(f"{r['name']:26s} {r['model_type']:9s} {r['version']:5s} {r['layers']:>2d} "
+                  f"{r['size']:6s} {str(size['dims']):12s} {size['n_rbf']:>5d} "
+                  f"{size['dropout_p']:>5.2f} {size['l2_norm']:>6.3f} {n_params:>9,d} "
                   f"{'done' if r['name'] in done else '-'}")
         return
 
@@ -120,9 +136,9 @@ def main():
         cfg = run_config(base, run)
         n_params = count_parameters(cfg)
         print("=" * 78)
-        print(f"[{i}/{len(todo)}] {run['name']}   ({run['model_type']}, {run['size']}, "
-              f"{size['dims']}, dropout {size['dropout_p']}, l2 {size['l2_norm']}, "
-              f"{n_params:,} parameters)")
+        print(f"[{i}/{len(todo)}] {run['name']}   ({run['model_type']}, {run['version']}, "
+              f"{run['layers']} layer(s), {size['dims']}, dropout {size['dropout_p']}, "
+              f"l2 {size['l2_norm']}, {n_params:,} parameters)")
         print("=" * 78)
 
         started = time.time()
@@ -134,6 +150,8 @@ def main():
         row = {
             "name": run["name"],
             "model_type": run["model_type"],
+            "data_version": run["version"],
+            "num_layers": run["layers"],
             "size": run["size"],
             "node_dims": str(size["dims"]),
             "n_rbf": size["n_rbf"],
